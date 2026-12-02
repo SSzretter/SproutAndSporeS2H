@@ -407,15 +407,31 @@ export interface NpcActionLogEntry {
   result?: 'success' | 'info' | 'warning';
 }
 
+/** Jobs an NPC can do on its own. A role only sets which are on to start with (ROLE_DEFAULT_JOBS). */
+export type NpcJob = 'water' | 'feed' | 'mist' | 'equipment' | 'reservoirs' | 'harvest';
+
+/** When a person is in the grow space (npcSchedule.ts). Hours are local sim clock hours, fractions allowed (14.5 = 14:30). */
+export interface NpcSchedule {
+  mode: 'always' | 'shift'; // always on site (residents), or only during their shift
+  startHour: number;
+  endHour: number; // may be earlier than startHour for an overnight shift
+  days: number[]; // shift start days, 0 = Sunday
+  breaks: { atHour: number; minutes: number }[]; // spent away from the grow space
+}
+
 export interface NpcWorkerSettings {
   autoWork: boolean; // default true for worker roles, false for resident
+  /** Work shift and breaks; missing means the role's default (getNpcSchedule). */
+  schedule?: NpcSchedule;
+  /** Per-job switches; a job missing here falls back to the role's default (getNpcJobs). */
+  jobs?: Partial<Record<NpcJob, boolean>>;
   waterThresholdPct?: number; // e.g. 45% soil moisture
   mistThresholdPct?: number; // e.g. 45% substrate moisture
   refillHumidifierBelowL?: number; // e.g. 1.5 L
   emptyDehumidifierAbovePct?: number; // e.g. 80%
   refillReservoirBelowPct?: number; // Top off + dose a nutrient reservoir below this fill level (e.g. 35%)
   reservoirChangeDays?: number; // Dump and mix fresh nutrient solution this often (e.g. 14 days)
-  autoHarvestCrops?: boolean; // whether to harvest ready crops
+  autoHarvestCrops?: boolean; // legacy (older saves): false turns the harvest job off unless jobs.harvest says otherwise
   workCadenceMinutes?: number; // frequency of autonomous rounds
 }
 
@@ -431,11 +447,13 @@ export interface PersonItem {
   currentActionTimer?: number;
   currentActionUntil?: number; // simTime when the active task finishes
   currentActionTargetId?: string;
+  breakUntil?: number; // simTime a break ordered from the profile ("Take a Break") ends
+  dutyStatus?: 'working' | 'break' | 'off_shift'; // last tick's presence, to log clocking in / out and breaks
   actionLog?: NpcActionLogEntry[];
   inventory?: NpcInventory;
-  co2RateLitersPerHour: number; // e.g. resting: 15 L/h, normal: 22 L/h, active: 32 L/h, exercising: 50 L/h
-  heatOutputWatts: number; // metabolic heat: 75W - 200W
-  moistureLitersPerDay: number; // respiration/perspiration: 0.8L - 2.5L/day
+  co2RateLitersPerHour: number; // from PERSON_ACTIVITY_SPECS: 18 L/h resting to 60 L/h heavy work
+  heatOutputWatts: number; // total metabolic heat, 100 W - 380 W; the part leaving as moisture isn't sensible (getItemHeatWatts)
+  moistureLitersPerDay: number; // breath + skin vapour: 1.1 - 6 L/day
   dimensions: Dimensions;
   position?: Position3D; // Coordinates (x, y, z) in feet within host container
   notes?: string;

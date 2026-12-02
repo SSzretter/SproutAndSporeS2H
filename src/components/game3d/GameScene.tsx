@@ -2,15 +2,16 @@ import React, { useEffect, useRef } from 'react';
 import { Canvas, useFrame, useThree, ThreeEvent } from '@react-three/fiber';
 import * as THREE from 'three';
 import { Room, Tent, Item, PlantItem, MushroomItem, EquipmentItem, PersonItem, Position3D } from '../../types/sim';
-import { ROLE_METADATA } from '../../utils/npcWorker';
+import { ROLE_METADATA, isCropHarvestReady } from '../../utils/npcWorker';
 import { tentWorldOrigin, itemWorldPosition, isCeilingMounted, Vec3 } from './coords';
 import { PlantModel } from './PlantModel';
 import { MushroomModel } from './MushroomModel';
 import { EquipmentModel, HeatMatMount } from './EquipmentModel';
 import { OccupantModel, PlayerAvatar, PlayerState } from './CharacterModels';
+import { NpcAgent } from './NpcAgent';
 import { RoomModel, TentModel, DoorwayModel, Doorway, ITEM_USER_DATA } from './EnvironmentModels';
 import { LabelProjector, LabelLayer, WorldLabel, LabelRegistry } from './ScreenLabels';
-import { FollowCamera, OcclusionFader, TENT_USER_DATA } from './FollowCamera';
+import { FollowCamera, OcclusionFader, TENT_USER_DATA, CameraFocus } from './FollowCamera';
 import { SceneEnvironment, KeyLight, GrowLightSpot, ShadowManager, ContactShadowDecal, CASTS_SHADOW_USER_DATA } from './SceneFx';
 import { getVpdZone } from '../../utils/physics';
 import { getCropIssues, issueBadgeText } from '../../utils/cropIssues';
@@ -61,16 +62,63 @@ interface GameSceneProps {
   onUpdateTentPosition?: (tentId: string, newPos: Position3D, label: string) => void;
   tempUnit: 'F' | 'C';
   showTentStats: boolean; // live temp / RH / VPD / CO2 under each tent's name
+  /** The camera started orbiting an object (its name), or went back to the cultivator (null). */
+  onCameraFocusChange?: (name: string | null) => void;
+}
+
+/** Camera focus for a hovered / selected item or tent, from live room data (null for doors). */
+function focusFor(target: HoverTarget | null | undefined, room: Room): CameraFocus | null {
+  if (!target) return null;
+  if (target.kind === 'tent') {
+    const tent = room.tents.find(t => t.id === target.tent.id) || target.tent;
+    const [x, y, z] = tentWorldOrigin(tent, room);
+    const { length: l, width: w, height: h } = tent.dimensions;
+    return { id: tent.id, name: tent.name, center: new THREE.Vector3(x + l / 2, y + h * 0.45, z + w / 2), radius: Math.max(l, w, h * 0.8) / 2 };
+  }
+  if (target.kind === 'item') {
+    const tent = target.tentId ? room.tents.find(t => t.id === target.tentId) : undefined;
+    const item = (tent ? tent.items : room.items).find(i => i.id === target.item.id) || target.item;
+    const [x, y, z] = itemWorldPosition(item, room, tent);
+    const { length: l, width: w } = item.dimensions;
+    // A plant's dimensions are its pot; the plant itself stands on top.
+    const h = item.dimensions.height + (item.category === 'plant' ? (item.heightInches || 0) / 12 : 0);
+    const spread = item.category === 'plant' ? Math.max(l, w, (item.canopyWidthInches || 0) / 12) : Math.max(l, w);
+    return { id: item.id, name: item.name, center: new THREE.Vector3(x, y + h / 2, z), radius: Math.max(0.4, Math.max(spread, h) / 2) };
+  }
+  return null;
 }
 
 // Clicks that end a camera drag are ignored (pixels moved between pointer down and up)
 const DRAG_CLICK_THRESHOLD_PX = 5;
 const MAX_GROW_LIGHTS = 4;
 
-function isCropReady(item: Item): boolean {
-  if (item.category === 'plant') return item.stage === 'ready' || (item.stage === 'ripening' && item.stageProgress > 80);
-  if (item.category === 'mushroom') return item.stage === 'ready' || item.stage === 'mature';
-  return false;
+/**
+ * Heading (radians about +Y, 0 = +Z, like the player's `facing`) for a person: toward the item they're working on,
+ * else the nearest living crop in their room (tents included), else the middle of their tent or room.
+ */
+function npcFacingYaw(person: Item, position: Vec3, room: Room, tent: Tent | undefined, containerCenter: [number, number]): number {
+  const toward = (x: number, z: number) => Math.atan2(x - position[0], z - position[2]);
+  const placed: { item: Item; tent?: Tent }[] = [
+    ...room.items.map(i => ({ item: i })),
+    ...room.tents.flatMap(t => t.items.map(i => ({ item: i, tent: t })))
+  ];
+  const targetId = person.category === 'person' ? person.currentActionTargetId : undefined;
+  const target = targetId ? placed.find(p => p.item.id === targetId) : undefined;
+  if (target) {
+    const [x, , z] = itemWorldPosition(target.item, room, target.tent);
+    return toward(x, z);
+  }
+  let best: [number, number] | null = null;
+  let bestD = Infinity;
+  for (const p of placed) {
+    const crop = p.item.category === 'plant' || p.item.category === 'mushroom';
+    if (!crop || (p.item as PlantItem | MushroomItem).isHarvested) continue;
+    const [x, , z] = itemWorldPosition(p.item, room, p.tent);
+    const d = Math.hypot(x - position[0], z - position[2]);
+    if (d > 0.3 && d < bestD) { bestD = d; best = [x, z]; }
+  }
+  if (best) return toward(best[0], best[1]);
+  return toward(containerCenter[0], containerCenter[1]);
 }
 
 function HoverRing({ item, elevation = 0, color = '#34d399' }: { item: Item; elevation?: number; color?: string }) {
@@ -133,7 +181,8 @@ function ItemNode({
   selected,
   onHover,
   onClickItem,
-  onRightClickItem
+  onRightClickItem,
+  playerRef
 }: {
   item: Item;
   room: Room;
@@ -144,6 +193,8 @@ function ItemNode({
   onHover: GameSceneProps['onHover'];
   onClickItem: GameSceneProps['onClickItem'];
   onRightClickItem: GameSceneProps['onRightClickItem'];
+  /** The cultivator, so walking NPCs can step round them. */
+  playerRef?: GameSceneProps['playerRef'];
 }) {
   const position = itemWorldPosition(item, room, tent);
   const containerTopY = tent ? tentWorldOrigin(tent, room)[1] + tent.dimensions.height : room.dimensions.height;
@@ -185,10 +236,15 @@ function ItemNode({
       : undefined;
     model = <EquipmentModel eq={item as EquipmentItem} hangFt={ceilingMounted ? hangFt : 0} matMount={matMount} simHour={hour} faceYaw={faceYaw} />;
   }
+  else if (item.category === 'person') {
+    // People walk to what they're working on (NpcAgent); they start out facing it (items have no stored rotation)
+    const ring = selected ? <HoverRing item={item} color="#fbbf24" /> : hovered ? <HoverRing item={item} /> : null;
+    model = <NpcAgent person={item} room={room} tent={tent} home={position} initialYaw={npcFacingYaw(item, position, room, tent, containerCenter)} ring={ring} playerRef={playerRef} />;
+  }
   else model = <OccupantModel occ={item} />;
 
   return (
-    <group position={position} userData={ITEM_USER_DATA}>
+    <group position={position} userData={{ ...ITEM_USER_DATA, itemId: item.id }}>
       {ceilingMounted ? (
         <group {...handlers}>
           {model}
@@ -208,7 +264,7 @@ function ItemNode({
           {model}
         </group>
       )}
-      {selected ? <HoverRing item={item} elevation={position[1]} color="#fbbf24" /> : hovered && <HoverRing item={item} elevation={position[1]} />}
+      {item.category !== 'person' && (selected ? <HoverRing item={item} elevation={position[1]} color="#fbbf24" /> : hovered && <HoverRing item={item} elevation={position[1]} />)}
       {item.category === 'equipment' && !(item.type === 'heat_mat' && item.attachedToId) && (() => {
         const activity = getEquipmentActivity(item, hour);
         if (!activity) return null;
@@ -221,28 +277,37 @@ function ItemNode({
 
 /**
  * Camera and object moving. The camera itself is the over-the-shoulder `FollowCamera` (drag to look, wheel to zoom,
- * Shift + wheel for aim height, R to re-centre). While an item or tent is selected, the wheel raises / lowers it and
- * middle-drag slides it instead.
+ * Shift + wheel for aim height, middle-drag / Ctrl + drag to pan, F to focus on an object, R to re-centre). While an
+ * item or tent is selected, the wheel raises / lowers it and middle-drag slides it instead (unless the camera is
+ * focused, when the wheel zooms).
  */
-function CameraRig({ 
-  playerRef, 
+function CameraRig({
+  playerRef,
   cameraYawRef,
   room,
   selectedTarget,
+  hoverTarget,
   onUpdateItemPosition,
-  onUpdateTentPosition
-}: { 
-  playerRef: GameSceneProps['playerRef']; 
+  onUpdateTentPosition,
+  onCameraFocusChange
+}: {
+  playerRef: GameSceneProps['playerRef'];
   cameraYawRef: GameSceneProps['cameraYawRef'];
   room: Room;
   selectedTarget?: HoverTarget | null;
+  hoverTarget?: HoverTarget | null;
   onUpdateItemPosition?: GameSceneProps['onUpdateItemPosition'];
   onUpdateTentPosition?: GameSceneProps['onUpdateTentPosition'];
+  onCameraFocusChange?: GameSceneProps['onCameraFocusChange'];
 }) {
   const { camera, gl } = useThree();
 
   const selectedRef = useRef<HoverTarget | null>(selectedTarget || null);
   selectedRef.current = selectedTarget || null;
+  const focusRef = useRef<CameraFocus | null>(null);
+  // F focuses on what's under the mouse, else on the selection
+  const pickFocusRef = useRef<() => CameraFocus | null>(() => null);
+  pickFocusRef.current = () => focusFor(hoverTarget, room) || focusFor(selectedTarget, room);
   // The wheel belongs to the selected item / tent; with nothing selected it zooms the camera
   const wheelBlockedRef = useRef(!!selectedTarget);
   wheelBlockedRef.current = !!selectedTarget;
@@ -431,7 +496,7 @@ function CameraRig({
     // Scroll wheel: raises / lowers the selected item or tent wherever the cursor is (zooms when nothing is selected)
     const onWheel = (e: WheelEvent) => {
       const target = selectedRef.current;
-      if (!target) return;
+      if (!target || focusRef.current) return; // Focused: the wheel zooms the camera instead
 
       if (target.kind === 'tent' && onUpdateTentPosition) {
         e.preventDefault();
@@ -484,8 +549,8 @@ function CameraRig({
     };
 
     const onMouseDown = (e: MouseEvent) => {
-      if (e.button === 1 && selectedRef.current?.kind === 'item') {
-        e.preventDefault();
+      if (e.button === 1) {
+        e.preventDefault(); // no browser autoscroll: middle-drag moves the selection or pans the camera
       }
     };
 
@@ -507,8 +572,16 @@ function CameraRig({
 
   return (
     <>
-      <FollowCamera playerRef={playerRef} cameraYawRef={cameraYawRef} room={room} wheelBlockedRef={wheelBlockedRef} />
-      <OcclusionFader playerRef={playerRef} />
+      <FollowCamera
+        playerRef={playerRef}
+        cameraYawRef={cameraYawRef}
+        room={room}
+        wheelBlockedRef={wheelBlockedRef}
+        focusRef={focusRef}
+        pickFocusRef={pickFocusRef}
+        onFocusChange={f => onCameraFocusChange?.(f ? f.name : null)}
+      />
+      <OcclusionFader playerRef={playerRef} focusRef={focusRef} />
     </>
   );
 }
@@ -614,7 +687,7 @@ function buildWorldLabels(
       if (item.category !== 'plant' && item.category !== 'mushroom') continue;
       if (item.category === 'plant' && item.rackSlot) {
         const tally = rackTallies.get(item.rackSlot.rackId) ?? { ready: 0, issues: new Map<string, number>(), critical: false };
-        if (isCropReady(item)) tally.ready++;
+        if (isCropHarvestReady(item)) tally.ready++;
         const issues = getCropIssues(item, (tent ?? room).climate, items, !tent && room.environmentType === 'outdoor_garden', roomItems);
         if (issues.length > 0) {
           const text = issueBadgeText(issues[0]);
@@ -626,7 +699,7 @@ function buildWorldLabels(
       }
       const [x, y, z] = itemWorldPosition(item, room, tent);
       const top = y + item.dimensions.height + 0.4;
-      const ready = isCropReady(item);
+      const ready = isCropHarvestReady(item);
       if (ready) labels.push({ id: `ready-${item.id}`, position: [x, top, z], text: '✂', variant: 'badge' });
       // Most severe problem first, with a count of any others (all are listed in the hover tooltip)
       const issues = getCropIssues(item, (tent ?? room).climate, items, !tent && room.environmentType === 'outdoor_garden', roomItems);
@@ -728,6 +801,9 @@ function buildWorldLabels(
   return labels;
 }
 
+/** People off shift or on a break are elsewhere, so they aren't drawn (their last tick's duty status). */
+const isInGrowSpace = (item: Item) => item.category !== 'person' || !item.dutyStatus || item.dutyStatus === 'working';
+
 function SceneContent(props: GameSceneProps & { labels: WorldLabel[]; labelRegistry: LabelRegistry }) {
   const { room, simTime, doorways, hoveredId, playerRef, cameraYawRef, onHover, onClickItem, onClickTent, onClickDoor, onClickFloor, onRightClickItem, onRightClickTent, labels, labelRegistry } = props;
   const sel = props.selectedTarget;
@@ -742,7 +818,7 @@ function SceneContent(props: GameSceneProps & { labels: WorldLabel[]; labelRegis
   return (
     <>
       <SceneLighting room={room} simTime={simTime} />
-      <CameraRig playerRef={playerRef} cameraYawRef={cameraYawRef} room={room} selectedTarget={props.selectedTarget} onUpdateItemPosition={props.onUpdateItemPosition} onUpdateTentPosition={props.onUpdateTentPosition} />
+      <CameraRig playerRef={playerRef} cameraYawRef={cameraYawRef} room={room} selectedTarget={props.selectedTarget} hoverTarget={props.hoverTarget} onUpdateItemPosition={props.onUpdateItemPosition} onUpdateTentPosition={props.onUpdateTentPosition} onCameraFocusChange={props.onCameraFocusChange} />
       <RoomModel room={room} onFloorClick={handleFloorClick} doorSides={doorways.map(d => d.side)} outsideDoorSide={doorways.find(d => d.isExterior)?.side} />
       {doorways.map(door => (
         <DoorwayModel
@@ -756,7 +832,7 @@ function SceneContent(props: GameSceneProps & { labels: WorldLabel[]; labelRegis
       {room.tents.map(tent => (
         <group key={tent.id}>
           {/* Tagged so the follow camera's occlusion fader can fade the tent shell (not its contents) */}
-          <group userData={TENT_USER_DATA}>
+          <group userData={{ ...TENT_USER_DATA, tentId: tent.id }}>
             <TentModel
               tent={tent}
               origin={tentWorldOrigin(tent, room)}
@@ -766,8 +842,8 @@ function SceneContent(props: GameSceneProps & { labels: WorldLabel[]; labelRegis
               onHover={t => onHover(t ? { kind: 'tent', tent: t } : null)}
             />
           </group>
-          {tent.items.map(item => (
-            <ItemNode key={item.id} item={item} room={room} tent={tent} hour={hour} hovered={hoveredId === item.id} selected={selectedId === item.id} onHover={onHover} onClickItem={onClickItem} onRightClickItem={onRightClickItem} />
+          {tent.items.filter(isInGrowSpace).map(item => (
+            <ItemNode key={item.id} item={item} room={room} tent={tent} hour={hour} hovered={hoveredId === item.id} selected={selectedId === item.id} onHover={onHover} onClickItem={onClickItem} onRightClickItem={onRightClickItem} playerRef={playerRef} />
           ))}
           {tent.items.map(item => item.category === 'equipment' && item.type === 'exhaust_fan' && item.exhaustTo === 'outdoors'
             ? <ExhaustDuctModel key={`duct-${item.id}`} eq={item} room={room} tent={tent} />
@@ -783,14 +859,15 @@ function SceneContent(props: GameSceneProps & { labels: WorldLabel[]; labelRegis
       {room.items.map(item => item.category === 'equipment' && item.type === 'nutrient_reservoir'
         ? <FeedLinesModel key={`feed-${item.id}`} eq={item} room={room} />
         : null)}
-      {room.items.map(item => (
-        <ItemNode key={item.id} item={item} room={room} hour={hour} hovered={hoveredId === item.id} selected={selectedId === item.id} onHover={onHover} onClickItem={onClickItem} onRightClickItem={onRightClickItem} />
+      {room.items.filter(isInGrowSpace).map(item => (
+        <ItemNode key={item.id} item={item} room={room} hour={hour} hovered={hoveredId === item.id} selected={selectedId === item.id} onHover={onHover} onClickItem={onClickItem} onRightClickItem={onRightClickItem} playerRef={playerRef} />
       ))}
       {room.items.map(item => {
         const ductTent = getDuctTargetTent(room, item);
         return ductTent ? <HoseModel key={`hose-${item.id}`} eq={item as EquipmentItem} tent={ductTent} room={room} /> : null;
       })}
-      <group userData={CASTS_SHADOW_USER_DATA}>
+      {/* isPlayer: the occlusion fader hides the cultivator when it blocks the view of a focused object */}
+      <group userData={{ ...CASTS_SHADOW_USER_DATA, isPlayer: true }}>
         <PlayerAvatar playerRef={playerRef} />
       </group>
       <LabelProjector labels={labels} registry={labelRegistry} />

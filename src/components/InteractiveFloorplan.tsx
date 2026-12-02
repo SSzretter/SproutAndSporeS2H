@@ -138,10 +138,12 @@ export const InteractiveFloorplan: React.FC<InteractiveFloorplanProps> = ({
     const roleMeta = ROLE_METADATA[person.role || 'resident'] || ROLE_METADATA.resident;
     const roleIcon = roleMeta.badge.split(' ')[0];
     const isWorking = person.role !== 'resident';
+    // Off shift or on a break: elsewhere, so shown faded (and not breathing into this space)
+    const away = !!person.dutyStatus && person.dutyStatus !== 'working';
     return (
-      <div 
-        className="relative flex flex-col items-center group/person"
-        title={`${person.name} (${roleMeta.title})\nStatus: ${person.currentAction || 'Idle'}\nCO₂: +${person.co2RateLitersPerHour} L/h | Heat: ${person.heatOutputWatts}W`}
+      <div
+        className={`relative flex flex-col items-center group/person ${away ? 'opacity-35 grayscale' : ''}`}
+        title={`${person.name} (${roleMeta.title})\nStatus: ${person.currentAction || 'Idle'}${away ? '' : `\nCO₂: +${person.co2RateLitersPerHour} L/h | Heat: ${person.heatOutputWatts}W`}`}
       >
         <div 
           className="w-8 h-8 rounded-full border flex items-center justify-center transition-transform group-hover/person:scale-110 shadow-sm relative"
@@ -154,7 +156,7 @@ export const InteractiveFloorplan: React.FC<InteractiveFloorplanProps> = ({
           <span className="absolute -top-1.5 -right-1.5 text-[11px]" title={roleMeta.title}>
             {roleIcon}
           </span>
-          {isWorking && (
+          {isWorking && !away && (
             <span className="absolute -bottom-0.5 -left-0.5 w-2 h-2 rounded-full bg-emerald-400 border border-zinc-950" title="Active Worker" />
           )}
         </div>

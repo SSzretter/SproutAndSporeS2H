@@ -51,7 +51,7 @@ import {
   NutrientProgram,
   TrayInsertType
 } from '../types/sim';
-import { ROLE_METADATA, getDefaultNpcInventory, getDefaultWorkerSettings } from '../utils/npcWorker';
+import { ROLE_METADATA, getDefaultNpcInventory, getDefaultWorkerSettings, PERSON_ACTIVITY_SPECS } from '../utils/npcWorker';
 import { calculateVPD } from '../utils/physics';
 import { getCompatibleContainers, getCompatibleMedia } from '../utils/cultivationSystems';
 import { TENT_CATALOG, CatalogTentModel } from '../utils/tentCatalog';
@@ -607,13 +607,7 @@ export const AddItemModal: React.FC<AddItemModalProps> = ({
   };
 
   const handleCreatePerson = () => {
-    const activitySpecs: Record<PersonActivity, { co2: number; watts: number; moisture: number; label: string }> = {
-      resting: { co2: 15, watts: 75, moisture: 0.8, label: 'Resting / Seated' },
-      normal: { co2: 22, watts: 100, moisture: 1.2, label: 'Normal Care & Inspection' },
-      active: { co2: 32, watts: 140, moisture: 1.8, label: 'Active Trellising & Pruning' },
-      exercising: { co2: 50, watts: 210, moisture: 2.5, label: 'Heavy Exertion & Moving Pots' }
-    };
-    const spec = activitySpecs[personActivity];
+    const spec = PERSON_ACTIVITY_SPECS[personActivity];
     const targetDims = selectedDestinationTentId && selectedDestinationTentId !== 'room' 
       ? (room.tents.find(t => t.id === selectedDestinationTentId)?.dimensions || room.dimensions)
       : room.dimensions;
@@ -2635,10 +2629,11 @@ export const AddItemModal: React.FC<AddItemModalProps> = ({
                   onChange={e => setPersonActivity(e.target.value as PersonActivity)}
                   className="w-full bg-zinc-950 border border-zinc-800 focus:border-violet-500 rounded-lg px-3 py-1.5 text-xs text-zinc-200"
                 >
-                  <option value="resting">Resting / Seated (15 L/h CO₂, 75W Heat)</option>
-                  <option value="normal">Normal Inspection &amp; Care (22 L/h CO₂, 100W Heat)</option>
-                  <option value="active">Active Trellising &amp; Pruning (32 L/h CO₂, 140W Heat)</option>
-                  <option value="exercising">Heavy Exertion &amp; Soil Mixing (50 L/h CO₂, 210W Heat)</option>
+                  {(Object.keys(PERSON_ACTIVITY_SPECS) as PersonActivity[]).map(level => (
+                    <option key={level} value={level}>
+                      {PERSON_ACTIVITY_SPECS[level].label} ({PERSON_ACTIVITY_SPECS[level].co2} L/h CO₂, {PERSON_ACTIVITY_SPECS[level].watts}W Heat)
+                    </option>
+                  ))}
                 </select>
               </div>
             </div>
@@ -2652,19 +2647,19 @@ export const AddItemModal: React.FC<AddItemModalProps> = ({
                 <div className="bg-zinc-900/80 p-2 rounded-lg border border-zinc-800">
                   <span className="text-[10px] text-zinc-400 block">CO₂ Exhalation</span>
                   <span className="font-mono font-bold text-violet-300">
-                    {personActivity === 'resting' ? '15' : personActivity === 'normal' ? '22' : personActivity === 'active' ? '32' : '50'} L / hour
+                    {PERSON_ACTIVITY_SPECS[personActivity].co2} L / hour
                   </span>
                 </div>
                 <div className="bg-zinc-900/80 p-2 rounded-lg border border-zinc-800">
                   <span className="text-[10px] text-zinc-400 block">Metabolic Heat</span>
                   <span className="font-mono font-bold text-amber-300">
-                    {personActivity === 'resting' ? '75W' : personActivity === 'normal' ? '100W' : personActivity === 'active' ? '140W' : '210W'}
+                    {PERSON_ACTIVITY_SPECS[personActivity].watts}W
                   </span>
                 </div>
                 <div className="bg-zinc-900/80 p-2 rounded-lg border border-zinc-800">
                   <span className="text-[10px] text-zinc-400 block">Respiration Moisture</span>
                   <span className="font-mono font-bold text-cyan-300">
-                    {personActivity === 'resting' ? '0.8L' : personActivity === 'normal' ? '1.2L' : personActivity === 'active' ? '1.8L' : '2.5L'} / day
+                    {PERSON_ACTIVITY_SPECS[personActivity].moisture}L / day
                   </span>
                 </div>
               </div>

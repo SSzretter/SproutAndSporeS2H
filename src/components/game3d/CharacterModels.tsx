@@ -322,7 +322,8 @@ function clipForNpc(action: string, role: PersonRole, id: string): CharacterClip
 /**
  * Animated 3D NPC Character Model representing a resident or worker in the facility.
  */
-export function NpcCharacterModel({ person }: { person: PersonItem }) {
+/** `getClip`: polled every frame by a moving NPC (NpcAgent) to switch between walking and its job; else the action text decides. */
+export function NpcCharacterModel({ person, getClip }: { person: PersonItem; getClip?: () => { clip: CharacterClip; timeScale?: number } }) {
   const role: PersonRole = person.role || 'resident';
   const meta = ROLE_METADATA[role] || ROLE_METADATA.resident;
 
@@ -378,6 +379,7 @@ export function NpcCharacterModel({ person }: { person: PersonItem }) {
         heightFt={heightFt}
         look={look}
         clip={clip}
+        getClip={getClip}
         phaseSeed={person.id}
         headwear={hatColor ? headR => <HatModel hat={hatColor} hatStyle={hatStyle} headR={headR} /> : undefined}
         waistwear={<WaistGearModel hasToolbelt={role === 'technician' || role === 'caretaker'} hasSatchel={role === 'harvester' || role === 'grower'} heightFt={heightFt} />}

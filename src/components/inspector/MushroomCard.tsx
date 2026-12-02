@@ -1,7 +1,7 @@
 import React from 'react';
 import { Sprout, Wind, Droplets, Check, Award, Sparkles, Activity, Dna, FlaskConical, Play } from 'lucide-react';
 import { MushroomItem } from '../../types/sim';
-import { generateSporeTraits, getGeneticTier, SporeGeneticTraits } from '../../utils/genetics';
+import { generateSporeTraits, getGeneticTier, getMushroomTraits, SporeGeneticTraits } from '../../utils/genetics';
 import type { ItemSectionProps } from './types';
 
 export const MushroomCard: React.FC<ItemSectionProps> = (props) => {
@@ -143,7 +143,7 @@ export const MushroomCard: React.FC<ItemSectionProps> = (props) => {
 
           {/* Spore Genetics & Inoculant Trait Profile Card */}
           {(() => {
-            const sporeTraits = currentItem.traits || generateSporeTraits(currentItem.species, currentItem.strainName);
+            const sporeTraits = getMushroomTraits(currentItem);
             const sporeTier = getGeneticTier(sporeTraits.colonizationVigor, sporeTraits.viabilityPct, sporeTraits.flushYieldMultiplier);
 
             return (

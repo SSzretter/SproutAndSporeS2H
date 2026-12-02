@@ -1,7 +1,7 @@
 import React from 'react';
 import { Box, Thermometer, Check, Sparkles, Activity, Dna, FlaskConical, Pencil } from 'lucide-react';
 import { CommitNumberInput } from '../CommitNumberInput';
-import { generateSeedTraits, getGeneticTier, SeedGeneticTraits } from '../../utils/genetics';
+import { generateSeedTraits, getGeneticTier, getPlantTraits, SeedGeneticTraits } from '../../utils/genetics';
 import { getHeatMatsFor } from '../../utils/equipmentLinks';
 import type { ItemSectionProps, PlantLocals } from './types';
 
@@ -26,7 +26,7 @@ export const PlantGeneticsCard: React.FC<ItemSectionProps & Pick<PlantLocals, 'p
     <>
       {/* 2. Seed / Cutting Genetics & Phenotypic Traits Card */}
       {(() => {
-        const traits = plant.traits || generateSeedTraits(plant.species, plant.strainName, plant.propagationType);
+        const traits = getPlantTraits(plant);
         const tierInfo = getGeneticTier(traits.germinationVigor, traits.viabilityPct, traits.yieldMultiplier);
         const tent = selectedParentTentId ? room.tents.find(t => t.id === selectedParentTentId) : undefined;
         const heatMats = getHeatMatsFor(plant, tent ? tent.items : room.items, tent?.id);

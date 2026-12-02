@@ -1,5 +1,6 @@
 import { EquipmentItem, Item, Room } from '../types/sim';
 import { getReservoirHeatWatts } from './nutrientReservoirs';
+import { getOccupantPresenceFraction } from './npcSchedule';
 
 /**
  * Indoor room heat balance. There is no hidden HVAC: a room's temperature comes from its envelope
@@ -123,8 +124,15 @@ export function isRoomClimateUnit(item: Item): item is EquipmentItem {
  * it condenses, and a humidifier's mist absorbs heat as it evaporates. Room heaters, A/Cs and
  * registers are handled by the thermostat loop instead.
  */
-export function getItemHeatWatts(item: Item, hour: number): number {
-  if (item.category === 'person' || item.category === 'pet') return item.heatOutputWatts || 0;
+export function getItemHeatWatts(item: Item, hour: number, step?: { simTime: number; elapsedMinutes: number }): number {
+  // Body heat: only the sensible part warms the air. The latent part leaves as the breath and skin moisture the
+  // climate loops add as vapour, so counting it here too would heat the space twice. People only count for the
+  // part of the step they're on site (work shifts and breaks); without a step they count as present.
+  if (item.category === 'person' || item.category === 'pet') {
+    const latentWatts = ((item.moistureLitersPerDay || 0) / 24) * LATENT_WATTS_PER_LITRE_HOUR;
+    const presence = getOccupantPresenceFraction(item, step?.simTime, step?.elapsedMinutes);
+    return Math.max(0, (item.heatOutputWatts || 0) - latentWatts) * presence;
+  }
   if (item.category !== 'equipment' || !item.powerOn) return 0;
   const output = (item.effectiveSetting ?? item.setting ?? 0) / 100;
   switch (item.type) {

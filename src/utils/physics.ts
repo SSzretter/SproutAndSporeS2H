@@ -8,11 +8,12 @@ import { INLINE_FAN_SPECS } from './equipmentCatalog';
 import { getTentEnvelope } from './tentEnvelope';
 import { getItemHeatWatts, getPortableAcMoistureLph, isLightScheduledOn, isRoomClimateUnit, stepRoomTemperature, RoomClimateUnitState, DEFAULT_REGISTER_CFM, REGISTER_COOL_SUPPLY_F, LATENT_WATTS_PER_LITRE_HOUR, ROOM_MOISTURE_BUFFER } from './roomThermal';
 export { isLightScheduledOn } from './roomThermal';
-import { generateSeedTraits, generateSporeTraits } from './genetics';
+import { getPlantTraits, getMushroomTraits } from './genetics';
 import { getRootZoneWaterL, stepRoomNutrientReservoirs } from './nutrientReservoirs';
 import { getRackTrayMatRiseF, hasRackFloorHeatMat } from './equipmentLinks';
 import { getPhotoperiodHours } from './cropIssues';
 import { calculateTrayMicroclimate, isTrayWet } from './growRacks';
+import { getOccupantPresenceFraction } from './npcSchedule';
 
 export interface SimulationEvent {
   type: 'warning' | 'info' | 'success' | 'action';
@@ -769,7 +770,7 @@ export function simulateEnvironmentTick(
     vaporGm3 += (roomTranspirationLph * (elapsedMinutes / 60) * 1000) / roomMoistureM3;
 
     const gainsWatts = [...room.items.filter(i => !isRoomClimateUnit(i)), ...room.tents.flatMap(t => t.items)]
-      .reduce((sum, i) => sum + getItemHeatWatts(i, hour), 0)
+      .reduce((sum, i) => sum + getItemHeatWatts(i, hour, { simTime: currentSimTime, elapsedMinutes }), 0)
       - (roomTranspirationLph + tentTranspirationLph) * LATENT_WATTS_PER_LITRE_HOUR;
     // Heat that tents duct straight outside never reaches the room
     const ventedTentHeatWatts = room.tents.reduce((sum, t, i) => sum + (1.08 * tentVentedCfm[i] * (t.climate.tempF - roomTempF)) / 3.412, 0);
@@ -805,11 +806,13 @@ export function simulateEnvironmentTick(
     let roomOccupantHeatWatts = 0;
     let roomOccupantMoistureLitersPerDay = 0;
 
+    // People only count for the part of the step they're on site (shifts and breaks); pets are always there
     room.items.forEach(item => {
       if (item.category === 'person' || item.category === 'pet') {
-        roomOccupantCo2LitersPerHour += (item as any).co2RateLitersPerHour || 0;
-        roomOccupantHeatWatts += (item as any).heatOutputWatts || 0;
-        roomOccupantMoistureLitersPerDay += (item as any).moistureLitersPerDay || 0;
+        const presence = getOccupantPresenceFraction(item, currentSimTime, elapsedMinutes);
+        roomOccupantCo2LitersPerHour += (item.co2RateLitersPerHour || 0) * presence;
+        roomOccupantHeatWatts += (item.heatOutputWatts || 0) * presence;
+        roomOccupantMoistureLitersPerDay += (item.moistureLitersPerDay || 0) * presence;
       }
     });
 
@@ -936,15 +939,16 @@ export function simulateEnvironmentTick(
     // Hose-ducted units are written back to room.items once this tent's water flow is settled below
     let arbitratedItems = allArbitratedItems.filter(item => !ductedIds.has(item.id));
 
-    // Check biological occupants in tent
-    arbitratedItems.forEach(item => {
+    // People and pets inside the tent: their breath CO2 and their breath + skin moisture (body heat is in getItemHeatWatts)
+    let tentOccupantCo2Lph = 0;
+    let tentOccupantMoistureLph = 0;
+    for (const item of tent.items) {
       if (item.category === 'person' || item.category === 'pet') {
-        const tentVolLiters = tentVolCuFt * 28.3168;
-        const emittedLiters = (item as any).co2RateLitersPerHour * (elapsedMinutes / 60);
-        tCo2 += (emittedLiters / tentVolLiters) * 1_000_000;
-        tRH = Math.min(99, tRH + 0.1 * (elapsedMinutes / 5));
+        const presence = getOccupantPresenceFraction(item, currentSimTime, elapsedMinutes);
+        tentOccupantCo2Lph += (item.co2RateLitersPerHour || 0) * presence;
+        tentOccupantMoistureLph += ((item.moistureLitersPerDay || 0) / 24) * presence;
       }
-    });
+    }
 
     // Ventilation & air exchange with the host room (arbitrated effectiveFanSpeed respects
     // humidifier lockouts & auto triggers). A 6" fan (~400 CFM) on a 4x4 tent (~107 cu ft) is the
@@ -961,7 +965,7 @@ export function simulateEnvironmentTick(
     // swaps out. Solved exactly over the step, so the tent settles at room + gains / losses.
     // Transpiring leaves absorb latent heat, cooling the tent (~628 W per L/h of water they give off).
     const tentTranspirationLph = getEnclosureTranspirationLph(tent.items, tent.climate);
-    const tentGainBtuh = (arbitratedItems.reduce((sum, i) => sum + getItemHeatWatts(i, hour), 0)
+    const tentGainBtuh = (arbitratedItems.reduce((sum, i) => sum + getItemHeatWatts(i, hour, { simTime: currentSimTime, elapsedMinutes }), 0)
       - tentTranspirationLph * LATENT_WATTS_PER_LITRE_HOUR) * 3.412;
     const tentShellSqFt = 2 * (tent.dimensions.length + tent.dimensions.width) * tent.dimensions.height + 2 * tentAreaSqFt;
     // Shell U-value and passive leakage come from the tent's construction (fabric, liner, seal quality)
@@ -979,8 +983,9 @@ export function simulateEnvironmentTick(
     const tentVolM3 = tentVolCuFt * CUBIC_METRES_PER_CUBIC_FOOT;
     // The plants' transpired water enters the tent air first, so the humidity units below respond to it
     // (and a humidifier isn't credited with water the plants supplied)
-    if (tentTranspirationLph > 0) {
-      const addedG = tentTranspirationLph * (elapsedMinutes / 60) * 1000;
+    // (Occupants' breath and skin moisture goes in the same way.)
+    if (tentTranspirationLph + tentOccupantMoistureLph > 0) {
+      const addedG = (tentTranspirationLph + tentOccupantMoistureLph) * (elapsedMinutes / 60) * 1000;
       tRH = Math.min(99, tRH + (addedG / (absoluteHumidityGm3(tTempF, 100) * tentVolM3)) * 100);
     }
     const vaporBeforeGm3 = absoluteHumidityGm3(tTempF, tRH);
@@ -1094,16 +1099,11 @@ export function simulateEnvironmentTick(
       }
     }
 
-    // Account for occupants if inside tent
-    let tentOccupantLitersPerHour = 0;
-    tent.items.forEach(i => {
-      if (i.category === 'person' || i.category === 'pet') {
-        tentOccupantLitersPerHour += (i as any).co2RateLitersPerHour || 0;
-      }
-    });
-    if (tentOccupantLitersPerHour > 0) {
-      const occupantPpmBoost = (tentOccupantLitersPerHour * 20) / Math.max(0.2, fanFraction * 0.8 + 0.1);
-      tCo2Target += Math.min(1200, occupantPpmBoost);
+    // Occupants' breath: the tent settles above that level by their CO2 output over the real airflow through it
+    // (fan + leakage, as in the heat balance). A person in a ventilated 4x4 adds ~50 ppm; in a sealed one, thousands.
+    if (tentOccupantCo2Lph > 0) {
+      const airflowM3PerHour = Math.max(1, exchangeCfm * 60 * CUBIC_METRES_PER_CUBIC_FOOT);
+      tCo2Target += Math.min(4000, (tentOccupantCo2Lph / airflowM3PerHour) * 1000); // L/m³ → ppm
     }
 
     // Exponential approach toward steady-state equilibrium:
@@ -1380,12 +1380,7 @@ function simulateCropItem(params: {
     }
 
     // Ensure seed/cutting genetic traits exist
-    if (!plant.traits) {
-      plant.traits = generateSeedTraits(plant.species, plant.strainName, plant.propagationType, undefined, createRng(hashString(plant.id)));
-      if (plant.stage !== 'germination' && plant.stage !== 'rooting') {
-        plant.traits.germinationOutcome = 'germinated';
-      }
-    }
+    if (!plant.traits) plant.traits = getPlantTraits(plant);
 
     // A. Root Zone Temperature Simulation
     let targetRootTemp = isOutdoor ? cropClimate.tempF * 0.82 + 12.0 : cropClimate.tempF * 0.75 + 16.0;
@@ -1726,12 +1721,7 @@ function simulateCropItem(params: {
     const shroom = { ...item } as MushroomItem;
 
     // Ensure mushroom spore genetic traits exist
-    if (!shroom.traits) {
-      shroom.traits = generateSporeTraits(shroom.species, shroom.strainName, undefined, createRng(hashString(shroom.id)));
-      if (shroom.stage !== 'colonizing') {
-        shroom.traits.sporeViabilityOutcome = 'germinated';
-      }
-    }
+    if (!shroom.traits) shroom.traits = getMushroomTraits(shroom);
 
     let healthDelta = 0;
     if (enclosureClimate.rh < 70) {

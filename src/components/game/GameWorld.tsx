@@ -366,6 +366,8 @@ export const GameWorld: React.FC<GameWorldProps> = ({
 
   // Hovered interactable object in the 3D world (the tooltip follows the mouse)
   const [hoverTarget, setHoverTarget] = useState<HoverTarget | null>(null);
+  // Name of the object the camera is orbiting (F), or null while it follows the cultivator
+  const [cameraFocusName, setCameraFocusName] = useState<string | null>(null);
   // Left-click selection: stays until something else (or empty floor) is clicked, or Esc.
   // The wheel raises / lowers it and middle-drag slides it.
   const [selection, setSelection] = useState<{ kind: 'item'; id: string; tentId?: string } | { kind: 'tent'; id: string } | null>(null);
@@ -1420,6 +1422,7 @@ export const GameWorld: React.FC<GameWorldProps> = ({
           onUpdateTentPosition={handleUpdateTentPosition}
           tempUnit={state.tempUnit}
           showTentStats={showTentStats}
+          onCameraFocusChange={setCameraFocusName}
         />
 
         {/* Hover Tooltip Overlay */}
@@ -1434,10 +1437,15 @@ export const GameWorld: React.FC<GameWorldProps> = ({
         )}
 
         {/* What is selected and what the mouse does to it */}
-        {selectedName && (
+        {cameraFocusName ? (
+          <div className="absolute bottom-20 left-1/2 -translate-x-1/2 z-20 px-3 py-1.5 rounded-lg bg-zinc-900/90 border border-sky-500/60 text-xs text-zinc-200 shadow-xl whitespace-nowrap pointer-events-none">
+            <span className="font-bold text-sky-300">Viewing: {cameraFocusName}</span>
+            <span className="text-zinc-400"> · Drag: orbit · Wheel: zoom · Ctrl-drag: pan · F / Esc / walk: back to cultivator</span>
+          </div>
+        ) : selectedName && (
           <div className="absolute bottom-20 left-1/2 -translate-x-1/2 z-20 px-3 py-1.5 rounded-lg bg-zinc-900/90 border border-amber-500/60 text-xs text-zinc-200 shadow-xl whitespace-nowrap pointer-events-none">
             <span className="font-bold text-amber-300">Selected: {selectedName}</span>
-            <span className="text-zinc-400"> · Wheel: height · Middle-drag: move · Right-click: edit · Esc / click floor: deselect</span>
+            <span className="text-zinc-400"> · F: view up close · Wheel: height · Middle-drag: move · Right-click: edit · Esc / click floor: deselect</span>
           </div>
         )}
 
@@ -1464,7 +1472,9 @@ export const GameWorld: React.FC<GameWorldProps> = ({
                 <div><span className="text-zinc-200 font-semibold">[Left Click]</span> Select object (floor / Esc deselects)</div>
                 <div><span className="text-zinc-200 font-semibold">[Right Click]</span> Edit object properties</div>
                 <div><span className="text-zinc-200 font-semibold">[Drag]</span> Look around (left or right button)</div>
-                <div><span className="text-zinc-200 font-semibold">[Middle Drag]</span> Move selected object</div>
+                <div><span className="text-zinc-200 font-semibold">[Middle Drag]</span> Move selected object, else pan the view</div>
+                <div><span className="text-zinc-200 font-semibold">[Ctrl + Drag]</span> Pan the view (springs back as you walk)</div>
+                <div><span className="text-zinc-200 font-semibold">[F]</span> View the object under the mouse (or selected) up close</div>
                 <div><span className="text-zinc-200 font-semibold">[Scroll]</span> Raise / lower selected object, else zoom (far out = overview)</div>
                 <div><span className="text-zinc-200 font-semibold">[Shift + Scroll]</span> Camera aim height</div>
                 <div><span className="text-zinc-200 font-semibold">[R]</span> Camera behind the cultivator</div>

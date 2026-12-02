@@ -45,8 +45,14 @@ import {
   executeNpcDirective, 
   transferNpcHarvestsToFacility,
   getDefaultNpcInventory,
-  getDefaultWorkerSettings
+  getDefaultWorkerSettings,
+  getNpcJobs,
+  NPC_JOBS,
+  ROLE_DEFAULT_JOBS,
+  PERSON_ACTIVITY_SPECS
 } from '../utils/npcWorker';
+import type { NpcJob } from '../types/sim';
+import { NpcScheduleEditor } from './NpcScheduleEditor';
 
 interface NpcDossierProps {
   person: PersonItem;
@@ -91,6 +97,10 @@ export const NpcDossier: React.FC<NpcDossierProps> = ({
       shirtColor: meta.shirtColor,
       hatColor: meta.hatColor,
       activity: meta.defaultActivity,
+      // The new activity's metabolic output, so the physics matches the level shown
+      co2RateLitersPerHour: PERSON_ACTIVITY_SPECS[meta.defaultActivity].co2,
+      heatOutputWatts: PERSON_ACTIVITY_SPECS[meta.defaultActivity].watts,
+      moistureLitersPerDay: PERSON_ACTIVITY_SPECS[meta.defaultActivity].moisture,
       currentAction: newRole === 'resident' ? 'Resting in facility space' : 'On standby for duties',
       actionLog: [
         {
@@ -106,6 +116,28 @@ export const NpcDossier: React.FC<NpcDossierProps> = ({
     };
     onUpdatePerson(updated);
     showFeedback(`Role changed to ${meta.title}`);
+  };
+
+  // Switch one job on or off for this person (the role only set the starting jobs).
+  // Switching a job on also resumes work, so a resident given a job starts doing it.
+  const jobs = getNpcJobs(person);
+  const handleToggleJob = (job: NpcJob) => {
+    const curSettings = person.workerSettings || getDefaultWorkerSettings(person.role);
+    const on = !jobs[job];
+    onUpdatePerson({
+      ...person,
+      workerSettings: {
+        ...curSettings,
+        autoWork: on ? true : curSettings.autoWork,
+        jobs: { ...jobs, [job]: on }
+      }
+    });
+  };
+  const roleDefaults = ROLE_DEFAULT_JOBS[person.role] || ROLE_DEFAULT_JOBS.resident;
+  const jobsCustomized = NPC_JOBS.some(j => jobs[j.id] !== roleDefaults[j.id]);
+  const handleResetJobs = () => {
+    const curSettings = person.workerSettings || getDefaultWorkerSettings(person.role);
+    onUpdatePerson({ ...person, workerSettings: { ...curSettings, jobs: { ...roleDefaults }, autoHarvestCrops: undefined } });
   };
 
   // Toggle autonomous work
@@ -124,9 +156,17 @@ export const NpcDossier: React.FC<NpcDossierProps> = ({
   // Dispatch manual directive
   const handleDirective = (directive: 'water_all' | 'service_equipment' | 'harvest_all' | 'take_break') => {
     const res = executeNpcDirective(person, directive, room, simTime);
-    onUpdatePerson(res.updatedPerson);
     if (onUpdateRoom) {
-      onUpdateRoom(res.updatedRoom);
+      // One update: the order's room with this person's new state in it (saving the person first and then the room
+      // put the room's old copy of the person back, losing the break and the log entry)
+      const withPerson = (items: Room['items']) => items.map(i => (i.id === res.updatedPerson.id ? res.updatedPerson : i));
+      onUpdateRoom({
+        ...res.updatedRoom,
+        items: withPerson(res.updatedRoom.items),
+        tents: res.updatedRoom.tents.map(t => ({ ...t, items: withPerson(t.items) }))
+      });
+    } else {
+      onUpdatePerson(res.updatedPerson);
     }
     if (res.harvests && res.harvests.length > 0 && onAddHarvestsToFacility) {
       // Prompt user or keep in personal bag
@@ -204,7 +244,7 @@ export const NpcDossier: React.FC<NpcDossierProps> = ({
                 <span className={`text-[11px] font-semibold px-2.5 py-0.5 rounded-full border ${roleMeta.color}`}>
                   {roleMeta.badge}
                 </span>
-                {person.workerSettings?.autoWork && person.role !== 'resident' && (
+                {person.workerSettings?.autoWork && Object.values(jobs).some(Boolean) && (
                   <span className="flex items-center gap-1 text-[10px] font-mono text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-2 py-0.5 rounded-full">
                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
                     Auto-Tending Active
@@ -226,7 +266,7 @@ export const NpcDossier: React.FC<NpcDossierProps> = ({
 
           {/* Quick Directives & Action Banner */}
           <div className="flex flex-wrap items-center gap-2 self-stretch sm:self-auto">
-            {person.role !== 'resident' && (
+            {(person.role !== 'resident' || Object.values(jobs).some(Boolean)) && (
               <button
                 type="button"
                 onClick={handleToggleAutoWork}
@@ -323,7 +363,7 @@ export const NpcDossier: React.FC<NpcDossierProps> = ({
                   Assigned Occupation &amp; Facility Role
                 </h4>
                 <p className="text-[11px] text-zinc-400">
-                  Select how this person behaves inside the facility and what tasks they prioritize.
+                  Sets the person's look, title and starting jobs; the jobs can then be switched one by one below.
                 </p>
               </div>
             </div>
@@ -360,6 +400,71 @@ export const NpcDossier: React.FC<NpcDossierProps> = ({
               })}
             </div>
           </div>
+
+          {/* Jobs this person does on their own: the role's defaults, each switchable */}
+          <div className="bg-zinc-950/70 border border-zinc-800 rounded-xl p-4 space-y-3">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <h4 className="text-xs font-bold text-zinc-200 uppercase tracking-wider">
+                  Jobs Done Automatically
+                </h4>
+                <p className="text-[11px] text-zinc-400">
+                  The role picks the starting jobs; switch any of them on or off for {person.name}.
+                  {!person.workerSettings?.autoWork && ' Work is paused, so none run until it resumes.'}
+                </p>
+              </div>
+              {jobsCustomized && (
+                <button
+                  type="button"
+                  onClick={handleResetJobs}
+                  className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-zinc-900 border border-zinc-700 text-zinc-300 hover:bg-zinc-800"
+                  title={`Back to the ${roleMeta.title} defaults`}
+                >
+                  Reset to role defaults
+                </button>
+              )}
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+              {NPC_JOBS.map(job => {
+                const on = jobs[job.id];
+                const changed = on !== roleDefaults[job.id];
+                return (
+                  <button
+                    key={job.id}
+                    type="button"
+                    role="switch"
+                    aria-checked={on}
+                    onClick={() => handleToggleJob(job.id)}
+                    className={`flex items-start gap-2.5 p-2.5 rounded-xl border text-left transition-colors ${
+                      on ? 'bg-emerald-950/40 border-emerald-700/70' : 'bg-zinc-950/90 border-zinc-800 hover:border-zinc-700'
+                    }`}
+                    title={job.hint}
+                  >
+                    <span className={`mt-0.5 w-8 h-4 rounded-full relative shrink-0 transition-colors ${on ? 'bg-emerald-500' : 'bg-zinc-700'}`}>
+                      <span className={`absolute top-0.5 w-3 h-3 rounded-full bg-white transition-all ${on ? 'left-[18px]' : 'left-0.5'}`} />
+                    </span>
+                    <span className="min-w-0">
+                      <span className={`text-xs font-semibold block ${on ? 'text-emerald-200' : 'text-zinc-400'}`}>
+                        {job.label}
+                        {changed && <span className="ml-1.5 text-[10px] font-normal text-amber-400">(changed)</span>}
+                      </span>
+                      <span className="text-[10px] text-zinc-500 block leading-snug">{job.hint}</span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* When they're on site: shift, work days, breaks */}
+          <NpcScheduleEditor
+            person={person}
+            simTime={simTime}
+            onChange={schedule => onUpdatePerson({
+              ...person,
+              workerSettings: { ...(person.workerSettings || getDefaultWorkerSettings(person.role)), schedule }
+            })}
+          />
 
           {/* Manual Task Directives Grid */}
           <div className="bg-zinc-950/70 border border-zinc-800 rounded-xl p-4 space-y-3">
@@ -425,7 +530,7 @@ export const NpcDossier: React.FC<NpcDossierProps> = ({
                   <span className="text-xs font-bold">Take a Break</span>
                 </div>
                 <p className="text-[10px] text-zinc-400">
-                  Rest in living quarters, drink coffee, and recover stamina.
+                  Step out of the grow space for 15 minutes, then carry on.
                 </p>
               </button>
             </div>
@@ -687,7 +792,7 @@ export const NpcDossier: React.FC<NpcDossierProps> = ({
       {activeTab === 'settings' && (
         <div className="space-y-4 animate-in fade-in duration-150">
           {/* Autonomous Worker Triggers & Thresholds */}
-          {person.role !== 'resident' && (
+          {Object.values(jobs).some(Boolean) && (
             <div className="bg-zinc-950/70 border border-zinc-800 rounded-xl p-4 space-y-3">
               <div className="flex items-center justify-between">
                 <div>
@@ -847,7 +952,8 @@ export const NpcDossier: React.FC<NpcDossierProps> = ({
                   <span className="font-mono font-bold text-amber-400">{person.heatOutputWatts} Watts</span>
                 </div>
                 <div className="text-[11px] text-zinc-400">
-                  Thermal radiation contributes sensible heat to the thermal balance.
+                  Total metabolic heat. About {Math.round(person.heatOutputWatts - (person.moistureLitersPerDay / 24) * 628)} W warms the air;
+                  the rest leaves as the moisture below.
                 </div>
               </div>
 
@@ -857,7 +963,7 @@ export const NpcDossier: React.FC<NpcDossierProps> = ({
                   <span className="font-mono font-bold text-cyan-400">{person.moistureLitersPerDay} L/day</span>
                 </div>
                 <div className="text-[11px] text-zinc-400">
-                  Exhaled breath vapor gently humidifies the air.
+                  Breath and skin vapour, added to the air of the room or tent they're in.
                 </div>
               </div>
             </div>
@@ -868,12 +974,7 @@ export const NpcDossier: React.FC<NpcDossierProps> = ({
                 Physical Exertion Level:
               </label>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                {[
-                  { level: 'resting', label: 'Resting / Seated', co2: 15, watts: 75, moisture: 0.8 },
-                  { level: 'normal', label: 'Normal Inspection', co2: 22, watts: 100, moisture: 1.2 },
-                  { level: 'active', label: 'Active Trellising', co2: 32, watts: 140, moisture: 1.8 },
-                  { level: 'exercising', label: 'Heavy Exertion', co2: 50, watts: 210, moisture: 2.5 },
-                ].map(spec => (
+                {(Object.keys(PERSON_ACTIVITY_SPECS) as PersonActivity[]).map(level => ({ level, ...PERSON_ACTIVITY_SPECS[level] })).map(spec => (
                   <button
                     key={spec.level}
                     type="button"
@@ -894,7 +995,7 @@ export const NpcDossier: React.FC<NpcDossierProps> = ({
                   >
                     <span className="font-semibold block">{spec.label}</span>
                     <span className="font-mono text-[10px] text-zinc-400 block mt-0.5">
-                      {spec.co2} L/h · {spec.watts}W
+                      {spec.co2} L/h · {spec.watts}W · {spec.moisture} L/day
                     </span>
                   </button>
                 ))}

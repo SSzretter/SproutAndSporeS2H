@@ -103,6 +103,11 @@ Room temperature, RH and CO2 are stored unrounded, because per-minute changes ar
 
 **Transpiration and moisture buffering:** `getEnclosureTranspirationLph` (plants, from the container's last climate) adds vapour to tent or room air and cools it by `LATENT_WATTS_PER_LITRE_HOUR`. Indoor rooms convert grams of vapour to RH against `roomVolM3 × ROOM_MOISTURE_BUFFER` (10: walls and furnishings; measured effective moisture capacitance of homes is 10-20x the air's), and that includes infiltration and register exchange. Tents don't buffer.
 
+**People (NPCs)** (`npcWorker.ts`, `npcSchedule.ts`):
+- Metabolic output per activity is `PERSON_ACTIVITY_SPECS` (Persily CO₂, ASHRAE heat/moisture). Only the sensible part of body heat warms the air (`getItemHeatWatts`); the latent part is the moisture added as vapour. In a tent, breath CO₂ settles at output over the real airflow (`exchangeCfm`).
+- A role only sets starting jobs (`ROLE_DEFAULT_JOBS`); `getNpcJobs` applies the per-person switches.
+- Shifts and breaks (`getNpcSchedule`, default 08:00–16:00 daily with three breaks; residents always on site). Away means out of the grow space: no work, and physics scales each person's CO₂, heat and moisture by `getNpcPresenceFraction` over the step, so time skips stay right. The NPC tick stores `dutyStatus` for the 3D view and floorplan.
+
 **Energy** (`energy.ts`): `stepRoomEnergy` runs at the end of each tick on the post-tick items and fills `room.energy` (today, yesterday, total, by category). Wall draw comes from `getItemElectricWatts`, which is separate from `getItemHeatWatts`: a chiller's heat isn't its electricity, and registers are metered at 0. Cost uses `state.electricityRatePerKWh`.
 
 **Randomness:** anything in the tick that can change the simulation uses `tickRandom(simTime, id, purpose)` or `createRng(hashString(id))` from `rng.ts`, never `Math.random`, so `npm run sim` stays reproducible.

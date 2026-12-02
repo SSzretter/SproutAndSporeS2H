@@ -1,4 +1,5 @@
 import { tickRandom } from './rng';
+import { getNpcPresence } from './npcSchedule';
 import { 
   Room, 
   Tent, 
@@ -13,7 +14,8 @@ import {
   NpcInventoryItem, 
   NpcActionLogEntry, 
   NpcWorkerSettings,
-  HarvestRecord 
+  NpcJob,
+  HarvestRecord
 } from '../types/sim';
 import {
   adjustToTargets, DEFAULT_NUTRIENT_EC_PPM, DEFAULT_NUTRIENT_PH, getFeedingReservoir, getNutrientCapacityL, getNutrientLevelL,
@@ -25,6 +27,8 @@ import {
 } from './growRacks';
 
 const DAY_MS = 86400000;
+// "Take a Break" from the profile sends a person out of the grow space for this long
+const MANUAL_BREAK_MINUTES = 15;
 // Seed / seedling trays: don't mist the same tray again sooner than this
 const TRAY_MIST_COOLDOWN_MS = 3 * 60 * 60 * 1000;
 // Stages that need a damp surface and humid air (seeds, cuttings, new seedlings)
@@ -76,6 +80,68 @@ export function serviceReservoir(eq: EquipmentItem, need: 'change' | 'top_off' |
   };
 }
 
+/**
+ * A person's metabolic output by activity level: CO₂ (L/h), total body heat (W) and breath + skin moisture (L/day).
+ * CO₂ follows Persily & de Jonge 2017 (adult, by met level: 1.2 met ≈ 18 L/h, 1.7 ≈ 25, 2.7 ≈ 39, 4 ≈ 60). Heat and
+ * moisture follow ASHRAE Fundamentals' heat gain from occupants (seated ~100 W, standing light work ~130 W, bench
+ * work ~220 W, heavy work ~380 W), with the latent part as vapour (≈ 628 W per L/h). The latent part is moisture,
+ * so only the rest heats the air (getItemHeatWatts).
+ */
+export const PERSON_ACTIVITY_SPECS: Record<PersonActivity, { co2: number; watts: number; moisture: number; label: string }> = {
+  resting: { co2: 18, watts: 100, moisture: 1.1, label: 'Resting / Seated' },
+  normal: { co2: 25, watts: 130, moisture: 1.7, label: 'Normal Care & Inspection' },
+  active: { co2: 39, watts: 220, moisture: 3.4, label: 'Active Trellising & Pruning' },
+  exercising: { co2: 60, watts: 380, moisture: 6.0, label: 'Heavy Exertion & Moving Pots' }
+};
+
+/** The values older saves stored per activity, so people still on an old preset move to the current one on load. */
+const LEGACY_ACTIVITY_SPECS: Record<PersonActivity, { co2: number; watts: number; moisture: number }> = {
+  resting: { co2: 15, watts: 75, moisture: 0.8 },
+  normal: { co2: 22, watts: 100, moisture: 1.2 },
+  active: { co2: 32, watts: 140, moisture: 1.8 },
+  exercising: { co2: 50, watts: 210, moisture: 2.5 }
+};
+
+/** The jobs a worker can be switched to, in the order the worker loop checks them. */
+export const NPC_JOBS: { id: NpcJob; label: string; hint: string }[] = [
+  { id: 'water', label: 'Water plants', hint: 'Waters pots that drop below the soil moisture trigger' },
+  { id: 'feed', label: 'Feed plants', hint: 'Gives nutrients to plants running low' },
+  { id: 'mist', label: 'Mist mushrooms & seed trays', hint: 'Mists dry mushroom substrate and drying seed / seedling trays' },
+  { id: 'equipment', label: 'Service humidifiers & dehumidifiers', hint: 'Refills humidifier tanks and empties dehumidifier buckets' },
+  { id: 'reservoirs', label: 'Tend nutrient reservoirs', hint: 'Tops off, doses and changes reservoir solution' },
+  { id: 'harvest', label: 'Harvest ready crops', hint: 'Cuts ready plants and mushrooms into their bag' }
+];
+
+/** What each role does to start with. Every job can be switched on or off per person afterwards. */
+export const ROLE_DEFAULT_JOBS: Record<PersonRole, Record<NpcJob, boolean>> = {
+  resident: { water: false, feed: false, mist: false, equipment: false, reservoirs: false, harvest: false },
+  grower: { water: true, feed: true, mist: true, equipment: true, reservoirs: true, harvest: true },
+  technician: { water: false, feed: false, mist: false, equipment: true, reservoirs: true, harvest: false },
+  harvester: { water: false, feed: false, mist: false, equipment: false, reservoirs: false, harvest: true },
+  caretaker: { water: true, feed: true, mist: true, equipment: true, reservoirs: true, harvest: true }
+};
+
+/**
+ * Whether a crop is ready to pick: plants once Ready, mushrooms once Ready or 90% through Mature.
+ * One rule for the worker's harvest job, the Harvest All directive and the 3D view's ✂ badge.
+ */
+export function isCropHarvestReady(item: Item): boolean {
+  if (item.category === 'plant') return !item.isHarvested && item.stage === 'ready';
+  if (item.category === 'mushroom') return !item.isHarvested && (item.stage === 'ready' || (item.stage === 'mature' && item.stageProgress >= 90));
+  return false;
+}
+
+/** The jobs this person does: the role's defaults, overridden by their own switches. */
+export function getNpcJobs(person: Pick<PersonItem, 'role' | 'workerSettings'>): Record<NpcJob, boolean> {
+  const settings = person.workerSettings;
+  return {
+    ...(ROLE_DEFAULT_JOBS[person.role] || ROLE_DEFAULT_JOBS.resident),
+    // Older saves only had this one switch
+    ...(settings?.autoHarvestCrops === false ? { harvest: false } : {}),
+    ...(settings?.jobs || {})
+  };
+}
+
 export interface RoleMeta {
   role: PersonRole;
   title: string;
@@ -105,7 +171,7 @@ export const ROLE_METADATA: Record<PersonRole, RoleMeta> = {
     color: 'text-emerald-400 bg-emerald-500/10 border-emerald-500/30',
     shirtColor: '#059669',
     hatColor: '#ca8a04',
-    description: 'Plant care specialist: monitors root zones, waters thirsty pots, replenishes nutrients, and prunes.',
+    description: 'Plant care specialist: monitors root zones, waters thirsty pots, replenishes nutrients, services gear and reservoirs, and harvests ready crops.',
     defaultActivity: 'active'
   },
   technician: {
@@ -341,7 +407,7 @@ export function getDefaultWorkerSettings(role: PersonRole): NpcWorkerSettings {
       emptyDehumidifierAbovePct: 80,
       refillReservoirBelowPct: 35,
       reservoirChangeDays: 14,
-      autoHarvestCrops: false,
+      jobs: { ...ROLE_DEFAULT_JOBS.resident },
       workCadenceMinutes: 15
     };
   }
@@ -353,7 +419,7 @@ export function getDefaultWorkerSettings(role: PersonRole): NpcWorkerSettings {
     emptyDehumidifierAbovePct: 75,
     refillReservoirBelowPct: 35,
     reservoirChangeDays: 14,
-    autoHarvestCrops: role === 'harvester' || role === 'caretaker',
+    jobs: { ...ROLE_DEFAULT_JOBS[role] },
     workCadenceMinutes: 5
   };
 }
@@ -394,8 +460,19 @@ export function ensurePersonNpcFields(person: PersonItem): PersonItem {
     cleanAction = defaultIdle;
   }
 
+  // Still on one of an older save's presets: move to the current values for the activity they're set to (older role
+  // changes switched the activity without updating the numbers, so the preset can belong to a different level)
+  const activity: PersonActivity = person.activity || 'normal';
+  const onLegacyPreset = Object.values(LEGACY_ACTIVITY_SPECS).some(legacy => person.co2RateLitersPerHour === legacy.co2
+    && person.heatOutputWatts === legacy.watts && person.moistureLitersPerDay === legacy.moisture);
+  const spec = PERSON_ACTIVITY_SPECS[activity];
+  const metabolism = onLegacyPreset
+    ? { co2RateLitersPerHour: spec.co2, heatOutputWatts: spec.watts, moistureLitersPerDay: spec.moisture }
+    : {};
+
   return {
     ...person,
+    ...metabolism,
     role,
     customTitle: person.customTitle || meta.title,
     workerSettings: person.workerSettings || getDefaultWorkerSettings(role),
@@ -506,11 +583,40 @@ export function simulateNpcRoomTick(
 
   // Helper to process an individual NPC
   const processPerson = (personRaw: PersonItem, hostTent?: Tent): PersonItem => {
-    const person = ensurePersonNpcFields(personRaw);
+    let person = ensurePersonNpcFields(personRaw);
     const settings = person.workerSettings || getDefaultWorkerSettings(person.role);
 
-    // If resident: periodic peaceful action updates
-    if (person.role === 'resident' || !settings.autoWork) {
+    // Work shift and breaks: log clocking in / out and going on / back from a break, then do nothing while away
+    const presence = getNpcPresence(person, simTime);
+    if (person.breakUntil && simTime >= person.breakUntil) person = { ...person, breakUntil: undefined };
+    if (person.dutyStatus !== presence.status) {
+      const was = person.dutyStatus;
+      const entry: NpcActionLogEntry | null = !was ? null : {
+        id: `act-duty-${simTime}-${person.id}`,
+        timestamp: simTime,
+        actionType: presence.status === 'working' ? 'patrol' : 'rest',
+        title: presence.status === 'working'
+          ? (was === 'off_shift' ? 'Clocked in' : 'Back from break')
+          : presence.status === 'break' ? 'Went on break' : 'Clocked out',
+        details: presence.label,
+        result: 'info'
+      };
+      person = {
+        ...person,
+        dutyStatus: presence.status,
+        actionLog: entry ? [entry, ...(person.actionLog || [])].slice(0, 60) : person.actionLog
+      };
+    }
+    if (presence.status !== 'working') {
+      // Away from the grow space: drop any task in hand and show where they are
+      return { ...person, currentAction: presence.label, currentActionUntil: undefined, currentActionTargetId: undefined };
+    }
+
+    // The role only set the starting jobs; these switches decide what this person actually does
+    const jobs = getNpcJobs(person);
+
+    // Off duty (paused, or no jobs switched on, as for a resident): periodic peaceful action updates
+    if (!settings.autoWork || !Object.values(jobs).some(Boolean)) {
       // Rotate flavorful resident status occasionally
       if (tickRandom(simTime, person.id, 'flavor') < 0.15 || !person.currentAction || person.currentAction.startsWith('On standby')) {
         const randAct = RESIDENT_FLAVOR_ACTIONS[Math.floor(tickRandom(simTime, person.id, 'flavor-pick') * RESIDENT_FLAVOR_ACTIONS.length)];
@@ -522,7 +628,7 @@ export function simulateNpcRoomTick(
       return person;
     }
 
-    // Worker role autonomous actions!
+    // Worker autonomous actions!
     const role = person.role;
     const actionLog = [...(person.actionLog || [])];
     const inventory = {
@@ -569,10 +675,10 @@ export function simulateNpcRoomTick(
       return person;
     }
 
-    // 1. TEND DRY PLANTS (Grower, Caretaker)
-    if (!acted && (role === 'grower' || role === 'caretaker')) {
+    // 1. TEND DRY PLANTS (water, feed jobs)
+    if (!acted && (jobs.water || jobs.feed)) {
       const waterThreshold = settings.waterThresholdPct ?? 45;
-      const thirsty = getAllPlants().find(p => !p.plant.isHarvested && (p.plant.soilMoisture ?? 50) < waterThreshold && !isReservoirFed(p.plant));
+      const thirsty = jobs.water && getAllPlants().find(p => !p.plant.isHarvested && (p.plant.soilMoisture ?? 50) < waterThreshold && !isReservoirFed(p.plant));
       if (thirsty) {
         const p = thirsty.plant;
         const prevMoisture = Math.round(p.soilMoisture ?? 0);
@@ -612,7 +718,7 @@ export function simulateNpcRoomTick(
       }
 
       // Check low nutrients
-      const hungry = getAllPlants().find(p => !p.plant.isHarvested && p.plant.nutrientLevel === 'low' && !isReservoirFed(p.plant));
+      const hungry = jobs.feed && getAllPlants().find(p => !p.plant.isHarvested && p.plant.nutrientLevel === 'low' && !isReservoirFed(p.plant));
       if (hungry) {
         const p = hungry.plant;
         p.nutrientLevel = 'balanced';
@@ -649,8 +755,8 @@ export function simulateNpcRoomTick(
       }
     }
 
-    // 2. MIST DRY MUSHROOMS (Grower, Caretaker)
-    if (!acted && (role === 'grower' || role === 'caretaker')) {
+    // 2. MIST DRY MUSHROOMS (mist job)
+    if (!acted && jobs.mist) {
       const mistThreshold = settings.mistThresholdPct ?? 45;
       const dryShroom = getAllMushrooms().find(m => !m.mushroom.isHarvested && (m.mushroom.substrateMoisture ?? 50) < mistThreshold);
       if (dryShroom) {
@@ -692,9 +798,9 @@ export function simulateNpcRoomTick(
       }
     }
 
-    // 2b. MIST SEED / SEEDLING TRAYS (Grower, Caretaker): when the cell surfaces dry out, or the air
+    // 2b. MIST SEED / SEEDLING TRAYS (mist job): when the cell surfaces dry out, or the air
     // under a dome has lost its humidity
-    if (!acted && (role === 'grower' || role === 'caretaker')) {
+    if (!acted && jobs.mist) {
       const surfaceThreshold = (settings.mistThresholdPct ?? 45) + 20;
       const containers: Array<{ tent?: Tent }> = [{}, ...nextTents.map(tent => ({ tent }))];
       for (const { tent } of containers) {
@@ -761,11 +867,11 @@ export function simulateNpcRoomTick(
       }
     }
 
-    // 3. SERVICE EQUIPMENT (Technician, Caretaker)
-    if (!acted && (role === 'technician' || role === 'caretaker')) {
+    // 3. SERVICE EQUIPMENT (equipment, reservoirs jobs)
+    if (!acted && (jobs.equipment || jobs.reservoirs)) {
       // Check low humidifiers
       const refillLimit = settings.refillHumidifierBelowL ?? 1.8;
-      const emptyHumidifier = getAllEquipment().find(e => 
+      const emptyHumidifier = jobs.equipment && getAllEquipment().find(e => 
         e.eq.type === 'humidifier' && 
         e.eq.reservoirLevelL !== undefined && 
         e.eq.reservoirLevelL < refillLimit
@@ -809,7 +915,7 @@ export function simulateNpcRoomTick(
       }
 
       // Nutrient reservoirs: change the solution when it's due, top off + dose when low, dose when it drifts
-      const reservoirJob = getAllEquipment()
+      const reservoirJob = !jobs.reservoirs ? undefined : getAllEquipment()
         .filter(e => isNutrientReservoir(e.eq))
         .map(e => ({ ...e, need: getReservoirServiceNeed(e.eq, simTime, settings) }))
         .find(e => e.need !== null);
@@ -846,7 +952,7 @@ export function simulateNpcRoomTick(
       }
 
       // Check full dehumidifiers needing bucket empty
-      const fullDehum = getAllEquipment().find(e => 
+      const fullDehum = jobs.equipment && getAllEquipment().find(e => 
         e.eq.type === 'dehumidifier' && 
         !e.eq.drainHoseConnected && 
         e.eq.bucketLevelL !== undefined && 
@@ -890,10 +996,10 @@ export function simulateNpcRoomTick(
       }
     }
 
-    // 4. HARVEST MATURE CROPS (Harvester, Caretaker)
-    if (!acted && (role === 'harvester' || role === 'caretaker') && settings.autoHarvestCrops !== false) {
+    // 4. HARVEST MATURE CROPS (harvest job)
+    if (!acted && jobs.harvest) {
       // Check ready plant
-      const readyPlant = getAllPlants().find(p => !p.plant.isHarvested && p.plant.stage === 'ready');
+      const readyPlant = getAllPlants().find(p => isCropHarvestReady(p.plant));
       if (readyPlant) {
         const p = readyPlant.plant;
         p.isHarvested = true;
@@ -965,10 +1071,7 @@ export function simulateNpcRoomTick(
       }
 
       // Check ready mushroom
-      const readyMushroom = getAllMushrooms().find(m => 
-        !m.mushroom.isHarvested && 
-        (m.mushroom.stage === 'ready' || (m.mushroom.stage === 'mature' && m.mushroom.stageProgress >= 90))
-      );
+      const readyMushroom = getAllMushrooms().find(m => isCropHarvestReady(m.mushroom));
       if (readyMushroom) {
         const m = readyMushroom.mushroom;
         m.isHarvested = true;
@@ -1281,7 +1384,7 @@ export function executeNpcDirective(
     const checkAndHarvest = (item: Item, locName: string) => {
       if (item.category === 'plant') {
         const pl = item as PlantItem;
-        if (!pl.isHarvested && (pl.stage === 'ready' || (pl.stage === 'ripening' && pl.stageProgress >= 85))) {
+        if (isCropHarvestReady(pl)) {
           pl.isHarvested = true;
           const yieldGrams = Math.round(pl.yieldPotentialGrams * (0.85 + (pl.health / 100) * 0.25));
           const quality: HarvestRecord['quality'] = pl.health >= 88 ? 'Legendary' : pl.health >= 70 ? 'Excellent' : 'Good';
@@ -1317,7 +1420,7 @@ export function executeNpcDirective(
         }
       } else if (item.category === 'mushroom') {
         const m = item as MushroomItem;
-        if (!m.isHarvested && (m.stage === 'ready' || (m.stage === 'mature' && m.stageProgress >= 80))) {
+        if (isCropHarvestReady(m)) {
           m.isHarvested = true;
           const yieldGrams = Math.round(m.yieldPotentialGrams * (0.8 + (m.health / 100) * 0.3));
           const quality: HarvestRecord['quality'] = m.health >= 85 ? 'Legendary' : 'Excellent';
@@ -1383,24 +1486,29 @@ export function executeNpcDirective(
     };
   }
 
-  // take_break
+  // take_break: 15 minutes away from the grow space (no work, no breath, heat or moisture in here), then back
+  const breakUntil = simTime + MANUAL_BREAK_MINUTES * 60_000;
+  const presence = getNpcPresence({ ...p, breakUntil }, simTime);
   actionLog.unshift({
     id: `act-break-${Date.now()}`,
     timestamp: simTime,
     actionType: 'rest',
     title: 'Directive: Taking a Break',
-    details: 'Stepped away to relax and rest in the facility.',
+    details: `Stepped out of the grow space for ${MANUAL_BREAK_MINUTES} minutes.`,
     result: 'info'
   });
 
   return {
     updatedPerson: {
       ...p,
-      activity: 'resting',
-      currentAction: 'Taking a well-deserved break',
+      breakUntil,
+      dutyStatus: 'break',
+      currentAction: presence.label,
+      currentActionUntil: undefined,
+      currentActionTargetId: undefined,
       actionLog
     },
     updatedRoom: room,
-    message: `${p.name} is now resting.`
+    message: `${p.name} is taking a ${MANUAL_BREAK_MINUTES}-minute break.`
   };
 }

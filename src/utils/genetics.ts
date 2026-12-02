@@ -1,4 +1,25 @@
-import { PlantSpecies, MushroomSpecies, PropagationType } from '../types/sim';
+import { PlantSpecies, MushroomSpecies, PropagationType, PlantItem, MushroomItem } from '../types/sim';
+import { createRng, hashString } from './rng';
+
+/**
+ * A plant's genetics: its saved traits, or the ones the simulation will give it, rolled from its id so they are the
+ * same every time (the crop tick saves them on its next pass). Never roll with Math.random for display: the
+ * inspector re-renders every sim second and would show a different seed each time.
+ */
+export function getPlantTraits(plant: PlantItem): SeedGeneticTraits {
+  if (plant.traits) return plant.traits;
+  const traits = generateSeedTraits(plant.species, plant.strainName, plant.propagationType, undefined, createRng(hashString(plant.id)));
+  if (plant.stage !== 'germination' && plant.stage !== 'rooting') traits.germinationOutcome = 'germinated';
+  return traits;
+}
+
+/** A mushroom's spore genetics: saved, or rolled from its id (see getPlantTraits). */
+export function getMushroomTraits(shroom: MushroomItem): SporeGeneticTraits {
+  if (shroom.traits) return shroom.traits;
+  const traits = generateSporeTraits(shroom.species, shroom.strainName, undefined, createRng(hashString(shroom.id)));
+  if (shroom.stage !== 'colonizing') traits.sporeViabilityOutcome = 'germinated';
+  return traits;
+}
 
 export interface SeedGeneticTraits {
   seedId: string; // e.g. "GG4-S7-941"
