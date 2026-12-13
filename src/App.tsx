@@ -217,33 +217,53 @@ export default function App() {
     const handleOAuthMessage = async (event: MessageEvent) => {
       if (event.data?.type === 'OAUTH_AUTH_SUCCESS') {
         let signedIn = false;
+        let resolvedUser: User | null = null;
+        let lastError: string | null = null;
+
         if (event.data?.tokens?.access_token) {
           try {
             const { data, error } = await supabase.auth.setSession({
               access_token: event.data.tokens.access_token,
               refresh_token: event.data.tokens.refresh_token || '',
             });
-            if (!error && data.user) signedIn = true;
-          } catch (e) {
+            if (!error && data.user) {
+              signedIn = true;
+              resolvedUser = data.user;
+            } else if (error) {
+              lastError = error.message;
+              console.warn('setSession from message tokens error:', error);
+            }
+          } catch (e: any) {
+            lastError = e?.message || String(e);
             console.warn('setSession from message tokens failed:', e);
           }
         }
         if (!signedIn && event.data?.hash) {
           try {
-            const { user } = await setSessionFromUrlOrHash(event.data.hash);
-            if (user) signedIn = true;
-          } catch {
-            // ignore
+            const { user, error } = await setSessionFromUrlOrHash(event.data.hash);
+            if (user) {
+              signedIn = true;
+              resolvedUser = user;
+            } else if (error) {
+              lastError = error.message;
+            }
+          } catch (e: any) {
+            lastError = e?.message || String(e);
           }
         }
-        const u = await getCurrentUser();
+        const u = resolvedUser || (await getCurrentUser());
         if (u) {
           setCurrentUser(u);
+          setIsAuthChecking(false);
+          setAuthInitialError(null);
           setIsCloudAuthModalOpen(false);
           setCloudToast({ message: `Successfully logged in as ${u.email}!`, type: 'success' });
           try {
             (event.source as Window | null)?.postMessage({ type: 'OAUTH_AUTH_ACK' }, '*');
           } catch {}
+        } else if (lastError) {
+          setAuthInitialError(lastError);
+          setCloudToast({ message: lastError, type: 'warning' });
         }
       }
     };

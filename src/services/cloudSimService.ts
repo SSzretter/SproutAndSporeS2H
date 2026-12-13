@@ -117,19 +117,38 @@ export async function signInWithPassword(email: string, password: string): Promi
   return { user: data.user, error: null };
 }
 
+const PUBLIC_OAUTH_RELAY_URL = 'https://sszretter.github.io/SproutAndSporeS2H/';
+
+function isAiStudioHost(urlOrHost: string): boolean {
+  const lower = urlOrHost.toLowerCase();
+  return (
+    lower.includes('run.app') ||
+    lower.includes('aistudio.google.com') ||
+    lower.includes('applet-auth-bridge')
+  );
+}
+
 /**
- * Resolves the accurate redirect URL for both root domains (AI Studio / localhost)
- * and subpath domains like GitHub Pages (https://sszretter.github.io/SproutAndSporeS2H/)
+ * Resolves the accurate redirect URL for both root domains (localhost)
+ * and subpath domains like GitHub Pages (https://sszretter.github.io/SproutAndSporeS2H/).
+ * When running inside Google AI Studio (*.run.app), top-level navigations to *.run.app
+ * get intercepted by AI Studio's auth proxy (/ __cookie_check.html -> applet-auth-bridge 403),
+ * so OAuth and magic-link redirects must route via the public GitHub Pages URL.
  */
 export function getAuthRedirectUrl(): string | undefined {
   if (typeof window === 'undefined') return undefined;
-  const envUrl = 
-    (typeof import.meta !== 'undefined' && import.meta.env && (import.meta.env.VITE_APP_URL || import.meta.env.APP_URL)) ||
+  const envUrl =
+    (typeof import.meta !== 'undefined' &&
+      import.meta.env &&
+      (import.meta.env.VITE_PUBLIC_APP_URL || import.meta.env.VITE_APP_URL || import.meta.env.APP_URL)) ||
     '';
-  if (envUrl && envUrl.startsWith('http')) {
+  if (envUrl && envUrl.startsWith('http') && !isAiStudioHost(envUrl)) {
     return envUrl.endsWith('/') ? envUrl : `${envUrl}/`;
   }
   const origin = window.location.origin;
+  if (isAiStudioHost(origin)) {
+    return PUBLIC_OAUTH_RELAY_URL;
+  }
   const pathname = window.location.pathname;
   const cleanPath = pathname.replace(/\/index\.html$/, '');
   const finalPath = cleanPath.endsWith('/') ? cleanPath : `${cleanPath}/`;
@@ -275,10 +294,7 @@ export async function setSessionFromUrlOrHash(input: string): Promise<{ user: Us
  */
 export async function signInWithGoogle(preOpenedPopup?: Window | null): Promise<{ error: Error | null; url?: string }> {
   const isIframe = typeof window !== 'undefined' && window.self !== window.top;
-  const configuredAppUrl = (typeof import.meta !== 'undefined' && import.meta.env && (import.meta.env.VITE_APP_URL || import.meta.env.APP_URL)) || 'https://sszretter.github.io/SproutAndSporeS2H/';
-  const redirectUrl = isIframe && typeof window !== 'undefined' && window.location.hostname.includes('run.app')
-    ? configuredAppUrl
-    : getAuthRedirectUrl();
+  const redirectUrl = getAuthRedirectUrl() || PUBLIC_OAUTH_RELAY_URL;
 
   if (isIframe) {
     // In iframe (AI Studio preview): Google blocks OAuth in iframes with 403 / X-Frame-Options.
