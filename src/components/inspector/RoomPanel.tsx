@@ -1,9 +1,10 @@
 import React from 'react';
-import { Home, Sun, Check, Trash2, Edit3, Plus, Sliders, ChevronRight, Sparkles, Building } from 'lucide-react';
-import { Room, Tent, Item, Dimensions } from '../../types/sim';
+import { Home, Sun, Check, Trash2, Edit3, Plus, Sliders, ChevronRight, Sparkles, Building, DoorOpen, Columns3, ArrowUp, ArrowDown } from 'lucide-react';
 import { VpdBadge } from '../VpdBadge';
 import { RoomItemsSection } from './RoomItemsSection';
 import { isRackedPlant } from '../../utils/growRacks';
+import { getRoomFloorLevel, getFloorLevelLabel } from '../../utils/houseGenerator';
+import { resolveRoomDoorways, removeDoorFromRoom } from '../../utils/roomDoorways';
 import type { InspectorContext } from './types';
 
 export const RoomPanel: React.FC<InspectorContext> = (props) => {
@@ -42,7 +43,17 @@ export const RoomPanel: React.FC<InspectorContext> = (props) => {
         </div>
         <div className="flex items-center gap-2">
           <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-zinc-800 text-emerald-400 border border-zinc-700">
-            2005 Colonial House Specification
+            {room.environmentType === 'outdoor_garden'
+              ? 'Outdoor Garden Lot'
+              : room.environmentType === 'greenhouse'
+                ? 'Solar Greenhouse'
+                : `${getFloorLevelLabel(getRoomFloorLevel(room))} · ${
+                    room.constructionStandard === 'modern_tight'
+                      ? 'Modern Tight Envelope'
+                      : room.constructionStandard === 'older_drafty'
+                        ? 'Classic Framing'
+                        : 'Residential Framing'
+                  }`}
           </span>
         </div>
       </div>
@@ -308,9 +319,26 @@ export const RoomPanel: React.FC<InspectorContext> = (props) => {
                     <span className="font-mono text-zinc-200 font-semibold">{room.airChangesPerHour || 0.35} ACH (Fresh Air)</span>
                   </div>
                   <div className="flex justify-between items-center text-zinc-400 text-[11px]">
+                    <span>Floor Level:</span>
+                    <select
+                      value={getRoomFloorLevel(room)}
+                      onChange={e => {
+                        const lvl = parseInt(e.target.value, 10);
+                        const fnd = lvl < 0 ? 'conditioned_basement' : lvl === 1 ? 'second_floor' : lvl >= 2 ? 'attic' : 'slab_on_grade';
+                        onUpdateRoom({ ...room, floorLevel: lvl, foundationType: fnd });
+                      }}
+                      className="bg-zinc-950 border border-zinc-750 rounded px-1.5 py-0.5 text-[11px] text-emerald-300 font-semibold"
+                    >
+                      <option value={-1}>Basement (B1 · Below Grade)</option>
+                      <option value={0}>Ground Floor (1F)</option>
+                      <option value={1}>2nd Floor (2F)</option>
+                      <option value={2}>3rd Floor / Attic (3F)</option>
+                    </select>
+                  </div>
+                  <div className="flex justify-between items-center text-zinc-400 text-[11px]">
                     <span>Foundation Coupling:</span>
                     <select
-                      value={room.foundationType || 'conditioned_basement'}
+                      value={room.foundationType || 'slab_on_grade'}
                       onChange={e => onUpdateRoom({ ...room, foundationType: e.target.value as any })}
                       className="bg-zinc-950 border border-zinc-750 rounded px-1.5 py-0.5 text-[11px] text-zinc-200"
                     >
@@ -422,6 +450,85 @@ export const RoomPanel: React.FC<InspectorContext> = (props) => {
           </div>
         </div>
       </div>
+
+      {/* Architectural Structure: Placed Doors, Partition Walls & Stairs */}
+      {(() => {
+        const doors = resolveRoomDoorways(room, rooms);
+        const walls = room.interiorWalls || [];
+        const stairs = room.stairs || [];
+        return (
+          <div className="bg-zinc-950/70 border border-zinc-800/80 rounded-xl p-3.5 space-y-2.5 text-xs">
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-zinc-200">
+                Architectural Layout ({doors.length} Doors · {walls.length} Walls · {stairs.length} Stairs)
+              </span>
+              <span className="text-[11px] text-zinc-500">Use 3D Build Mode [6] or Floorplan controls to add/remove</span>
+            </div>
+            {(doors.length > 0 || walls.length > 0 || stairs.length > 0) && (
+              <div className="flex flex-wrap gap-2">
+                {doors.map(door => (
+                  <div key={door.id || `${door.side}-${door.roomId}`} className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-200">
+                    <DoorOpen className="w-3.5 h-3.5 text-emerald-400" />
+                    <span>{door.label} ({door.side})</span>
+                    <button
+                      type="button"
+                      onClick={() => onUpdateRoom(removeDoorFromRoom(room, door.id || '', door.side))}
+                      className="text-zinc-500 hover:text-rose-400 ml-1"
+                      title="Remove door"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                    </button>
+                  </div>
+                ))}
+                {walls.map((w, idx) => (
+                  <div key={w.id} className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-200">
+                    <Columns3 className="w-3.5 h-3.5 text-sky-400" />
+                    <span>Wall #{idx + 1} ({Math.hypot(w.x2 - w.x1, w.y2 - w.y1).toFixed(1)}′)</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateRoom({
+                          ...room,
+                          interiorWalls: walls.map(it => it.id === w.id ? { ...it, hasDoorway: !it.hasDoorway } : it)
+                        })
+                      }
+                      className={`px-1.5 py-0.5 rounded text-[10px] border ${
+                        w.hasDoorway
+                          ? 'bg-emerald-950/60 border-emerald-700 text-emerald-300'
+                          : 'bg-zinc-850 border-zinc-700 text-zinc-400 hover:text-zinc-200'
+                      }`}
+                    >
+                      {w.hasDoorway ? 'Has Door' : '+ Doorway'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onUpdateRoom({ ...room, interiorWalls: walls.filter(it => it.id !== w.id) })}
+                      className="text-zinc-500 hover:text-rose-400 ml-0.5"
+                      title="Remove wall"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                    </button>
+                  </div>
+                ))}
+                {stairs.map(s => (
+                  <div key={s.id} className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-200">
+                    {s.direction === 'up' ? <ArrowUp className="w-3.5 h-3.5 text-amber-400" /> : <ArrowDown className="w-3.5 h-3.5 text-amber-400" />}
+                    <span>Stairs {s.direction === 'up' ? 'Up' : 'Down'} ({s.orientation})</span>
+                    <button
+                      type="button"
+                      onClick={() => onUpdateRoom({ ...room, stairs: stairs.filter(it => it.id !== s.id) })}
+                      className="text-zinc-500 hover:text-rose-400 ml-1"
+                      title="Remove staircase"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       <RoomItemsSection {...props} filteredItems={filteredItems} />
 

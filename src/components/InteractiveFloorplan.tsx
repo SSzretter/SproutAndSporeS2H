@@ -17,22 +17,27 @@ import {
   Dog,
   Cat,
   Flame,
-  Activity
+  DoorOpen,
+  Columns3,
+  ArrowUp,
+  ArrowDown,
+  Plus
 } from 'lucide-react';
 import { 
   Room, 
-  Tent, 
   Item, 
   PlantItem, 
   MushroomItem, 
   EquipmentItem, 
   PersonItem, 
   PetItem,
-  HouseProperty
+  HouseProperty,
+  WallSide
 } from '../types/sim';
 import { ROLE_METADATA } from '../utils/npcWorker';
 import { getRackCapacity, getRackOccupancy, isRackedPlant } from '../utils/growRacks';
-import { getHouseShellMetrics, HOUSE_STYLE_LABELS, BIOME_LABELS } from '../utils/houseGenerator';
+import { getHouseShellMetrics, HOUSE_STYLE_LABELS, BIOME_LABELS, getRoomFloorLevel, getFloorLevelLabel } from '../utils/houseGenerator';
+import { addPlacedDoorToRoom, removeDoorFromRoom, resolveRoomDoorways, OUTSIDE_DOOR_ID } from '../utils/roomDoorways';
 
 interface InteractiveFloorplanProps {
   room: Room;
@@ -45,6 +50,8 @@ interface InteractiveFloorplanProps {
   onSelectTent: (tentId: string) => void;
   onSelectItem: (itemId: string, parentTentId?: string) => void;
   onSelectActiveRoom?: (roomId: string) => void;
+  onUpdateRoom?: (room: Room) => void;
+  onCreateFloorLevel?: (targetLevel: number) => void;
   onOpenAddRoom?: () => void;
   onDeleteTent?: (tentId: string) => void;
   onDeleteItem?: (itemId: string, parentTentId?: string | null) => void;
@@ -53,7 +60,6 @@ interface InteractiveFloorplanProps {
 export const InteractiveFloorplan: React.FC<InteractiveFloorplanProps> = ({
   room,
   rooms = [],
-  activeRoomId,
   houseProperty,
   selectedId,
   selectedType,
@@ -61,11 +67,15 @@ export const InteractiveFloorplan: React.FC<InteractiveFloorplanProps> = ({
   onSelectTent,
   onSelectItem,
   onSelectActiveRoom,
+  onUpdateRoom,
+  onCreateFloorLevel,
   onOpenAddRoom,
   onDeleteTent,
   onDeleteItem,
 }) => {
   const [itemToDelete, setItemToDelete] = useState<{ id: string; name: string; kind: 'tent' | 'item'; parentTentId?: string | null } | null>(null);
+  const [quickDoorWall, setQuickDoorWall] = useState<WallSide>('front');
+  const [quickDoorTarget, setQuickDoorTarget] = useState<string>(OUTSIDE_DOOR_ID);
 
   const isRoomSelected = selectedType === 'room' && selectedId === room.id;
   const isOutdoor = room.environmentType === 'outdoor_garden';
@@ -212,7 +222,7 @@ export const InteractiveFloorplan: React.FC<InteractiveFloorplanProps> = ({
             (Click room, tents, or individual items to inspect; click trash icon to remove)
           </span>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {rooms && rooms.length > 1 && (
             <select
               value={room.id}
@@ -222,10 +232,31 @@ export const InteractiveFloorplan: React.FC<InteractiveFloorplanProps> = ({
             >
               {rooms.map(r => (
                 <option key={r.id} value={r.id}>
-                  {r.name} ({r.dimensions.length}′×{r.dimensions.width}′)
+                  {r.name} · {getFloorLevelLabel(getRoomFloorLevel(r))} ({r.dimensions.length}′×{r.dimensions.width}′)
                 </option>
               ))}
             </select>
+          )}
+
+          {onCreateFloorLevel && (
+            <>
+              <button
+                type="button"
+                onClick={() => onCreateFloorLevel(getRoomFloorLevel(room) - 1)}
+                className="px-2.5 py-1 rounded-lg text-xs font-medium border border-zinc-700 bg-zinc-800 text-zinc-200 hover:bg-zinc-750 transition-colors"
+                title="Switch to or build one floor level down"
+              >
+                {getRoomFloorLevel(room) === 0 ? '+ Basement' : `Level ${getRoomFloorLevel(room) - 1}`}
+              </button>
+              <button
+                type="button"
+                onClick={() => onCreateFloorLevel(getRoomFloorLevel(room) + 1)}
+                className="px-2.5 py-1 rounded-lg text-xs font-medium border border-zinc-700 bg-zinc-800 text-zinc-200 hover:bg-zinc-750 transition-colors"
+                title="Switch to or build one floor level up"
+              >
+                + Level Up
+              </button>
+            </>
           )}
 
           {onOpenAddRoom && (
@@ -313,7 +344,7 @@ export const InteractiveFloorplan: React.FC<InteractiveFloorplanProps> = ({
           <div className="flex items-center gap-2 bg-zinc-900/90 border border-zinc-800 rounded-lg px-2.5 py-1 pointer-events-auto">
             <span className={`w-2 h-2 rounded-full ${isOutdoor ? 'bg-amber-400' : 'bg-emerald-400'}`} />
             <span className="text-xs font-semibold text-zinc-200">
-              {room.name} {isOutdoor ? '(☀️ Outdoor Garden)' : isGreenhouse ? '(🌿 Greenhouse Polytunnel)' : ''}
+              {room.name} {isOutdoor ? '(☀️ Outdoor Garden)' : isGreenhouse ? '(🌿 Greenhouse Polytunnel)' : `(${getFloorLevelLabel(getRoomFloorLevel(room))})`}
             </span>
             <span className="text-[11px] font-mono text-zinc-400">
               {room.dimensions.length}′ × {room.dimensions.width}′ ({Math.round(room.dimensions.length * room.dimensions.width * room.dimensions.height)} cu ft)
@@ -641,6 +672,159 @@ export const InteractiveFloorplan: React.FC<InteractiveFloorplanProps> = ({
             )}
           </div>
         </div>
+
+        {/* Architectural Doors, Interior Walls & Stairs Strip */}
+        {onUpdateRoom && (() => {
+          const doors = resolveRoomDoorways(room, rooms);
+          const walls = room.interiorWalls || [];
+          const stairs = room.stairs || [];
+          const L = room.dimensions.length;
+          const W = room.dimensions.width;
+          return (
+            <div className="mt-3 pt-3 border-t border-zinc-800/80 space-y-2.5 z-10">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold text-zinc-300">
+                  Doors ({doors.length}) · Interior Walls ({walls.length}) · Stairs ({stairs.length})
+                </span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <select
+                    value={quickDoorWall}
+                    onChange={e => setQuickDoorWall(e.target.value as WallSide)}
+                    className="bg-zinc-900 border border-zinc-700 rounded px-2 py-1 text-[11px] text-zinc-200"
+                  >
+                    <option value="front">Front (South)</option>
+                    <option value="back">Back (North)</option>
+                    <option value="left">Left (West)</option>
+                    <option value="right">Right (East)</option>
+                  </select>
+                  <select
+                    value={quickDoorTarget}
+                    onChange={e => setQuickDoorTarget(e.target.value)}
+                    className="bg-zinc-900 border border-zinc-700 rounded px-2 py-1 text-[11px] text-emerald-300"
+                  >
+                    <option value={OUTSIDE_DOOR_ID}>→ Outside</option>
+                    {rooms.filter(r => r.id !== room.id).map(r => (
+                      <option key={r.id} value={r.id}>→ {r.name}</option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = quickDoorTarget !== OUTSIDE_DOOR_ID ? rooms.find(r => r.id === quickDoorTarget) : null;
+                      onUpdateRoom(addPlacedDoorToRoom(room, {
+                        wall: quickDoorWall,
+                        targetType: target ? 'room' : 'outside',
+                        targetRoomId: target?.id,
+                        label: target?.name
+                      }));
+                    }}
+                    className="flex items-center gap-1 px-2 py-1 rounded bg-emerald-950/60 hover:bg-emerald-900 text-emerald-300 border border-emerald-700/60 text-[11px] font-semibold"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>Door</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextWall = {
+                        id: `wall-${Date.now()}`,
+                        x1: Math.round(L * 0.5),
+                        y1: 2,
+                        x2: Math.round(L * 0.5),
+                        y2: Math.max(4, Math.round(W - 2)),
+                        hasDoorway: true
+                      };
+                      onUpdateRoom({ ...room, interiorWalls: [...walls, nextWall] });
+                    }}
+                    className="flex items-center gap-1 px-2 py-1 rounded bg-zinc-850 hover:bg-zinc-800 text-sky-300 border border-zinc-700 text-[11px] font-semibold"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>Divider Wall</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onUpdateRoom({
+                        ...room,
+                        stairs: [
+                          ...stairs,
+                          { id: `stair-${Date.now()}`, x: Math.max(4, Math.min(L - 4, L * 0.25)), y: Math.max(4, Math.min(W - 4, W * 0.5)), direction: 'up', orientation: 'north' }
+                        ]
+                      });
+                    }}
+                    className="flex items-center gap-1 px-2 py-1 rounded bg-zinc-850 hover:bg-zinc-800 text-amber-300 border border-zinc-700 text-[11px] font-semibold"
+                  >
+                    <ArrowUp className="w-3 h-3" />
+                    <span>Stairs Up</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onUpdateRoom({
+                        ...room,
+                        stairs: [
+                          ...stairs,
+                          { id: `stair-${Date.now()}`, x: Math.max(4, Math.min(L - 4, L * 0.75)), y: Math.max(4, Math.min(W - 4, W * 0.5)), direction: 'down', orientation: 'north' }
+                        ]
+                      });
+                    }}
+                    className="flex items-center gap-1 px-2 py-1 rounded bg-zinc-850 hover:bg-zinc-800 text-amber-300 border border-zinc-700 text-[11px] font-semibold"
+                  >
+                    <ArrowDown className="w-3 h-3" />
+                    <span>Stairs Down</span>
+                  </button>
+                </div>
+              </div>
+
+              {(doors.length > 0 || walls.length > 0 || stairs.length > 0) && (
+                <div className="flex flex-wrap gap-2">
+                  {doors.map(door => (
+                    <div key={door.id || `${door.side}-${door.roomId}`} className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-zinc-900 border border-zinc-800 text-[11px] text-zinc-200">
+                      <DoorOpen className="w-3.5 h-3.5 text-emerald-400" />
+                      <span>{door.label} ({door.side})</span>
+                      <button
+                        type="button"
+                        onClick={() => onUpdateRoom(removeDoorFromRoom(room, door.id || '', door.side))}
+                        className="text-zinc-500 hover:text-rose-400 ml-1"
+                        title="Remove door"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </div>
+                  ))}
+                  {walls.map((w, idx) => (
+                    <div key={w.id} className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-zinc-900 border border-zinc-800 text-[11px] text-zinc-200">
+                      <Columns3 className="w-3.5 h-3.5 text-sky-400" />
+                      <span>Wall #{idx + 1} ({Math.hypot(w.x2 - w.x1, w.y2 - w.y1).toFixed(1)}′)</span>
+                      <button
+                        type="button"
+                        onClick={() => onUpdateRoom({ ...room, interiorWalls: walls.filter(it => it.id !== w.id) })}
+                        className="text-zinc-500 hover:text-rose-400 ml-1"
+                        title="Remove wall"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </div>
+                  ))}
+                  {stairs.map(s => (
+                    <div key={s.id} className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-zinc-900 border border-zinc-800 text-[11px] text-zinc-200">
+                      {s.direction === 'up' ? <ArrowUp className="w-3.5 h-3.5 text-amber-400" /> : <ArrowDown className="w-3.5 h-3.5 text-amber-400" />}
+                      <span>Stairs {s.direction === 'up' ? 'Up' : 'Down'}</span>
+                      <button
+                        type="button"
+                        onClick={() => onUpdateRoom({ ...room, stairs: stairs.filter(it => it.id !== s.id) })}
+                        className="text-zinc-500 hover:text-rose-400 ml-1"
+                        title="Remove staircase"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        })()}
       </div>
 
       {/* Confirmation Modal for quick floorplan deletion */}

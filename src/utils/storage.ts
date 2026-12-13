@@ -420,10 +420,19 @@ export function createDefaultSimulationState(): SimulationState {
     }
   ];
 
+  const defaultShell = generateHouseShell(DEFAULT_OUTDOOR_LOCATION.lat, DEFAULT_OUTDOOR_LOCATION.lon, 'Charlton MA US', outside);
+  const initialPropertyId = 'house-default-charlton';
+
   const initialRoom: Room = {
     id: 'room-main',
     name: 'Colonial Basement Cultivation Suite',
-    dimensions: { length: 16, width: 14, height: 8.5, unit: 'ft' },
+    dimensions: {
+      length: defaultShell.footprintLengthFt,
+      width: defaultShell.footprintWidthFt,
+      height: 8.5,
+      unit: 'ft'
+    },
+    floorLevel: -1,
     constructionStandard: 'colonial_2005',
     wallRValue: 19, // R-19 exterior walls for 2005 colonial
     airChangesPerHour: 0.35, // 0.35 ACH
@@ -438,14 +447,15 @@ export function createDefaultSimulationState(): SimulationState {
       vpdKpa: calculateVPD(71.0, 52, 15),
       co2Ppm: 420
     },
+    doors: {},
+    placedDoors: [],
+    interiorWalls: [],
+    stairs: [],
     tents: [tentA, tentB],
     items: roomEquipment
   };
   // Cooling comes from a visible ceiling register on the house's central system (no hidden HVAC)
   initialRoom.items = [...initialRoom.items, createHvacRegister(initialRoom, 'cool', 72)];
-
-  const defaultShell = generateHouseShell(DEFAULT_OUTDOOR_LOCATION.lat, DEFAULT_OUTDOOR_LOCATION.lon, 'Charlton MA US', outside);
-  const initialPropertyId = 'house-default-charlton';
 
   return {
     simTime,
@@ -610,12 +620,15 @@ export function normalizeSimulationState(rawState: SimulationState): SimulationS
       }
     }
 
-    // Sanitize every room so items and tents are guaranteed arrays
+    // Sanitize every room so items, tents, walls, doors, and stairs are guaranteed arrays
     state.rooms = state.rooms.map(rm => ({
       ...rm,
       items: Array.isArray(rm.items) ? rm.items : [],
       tents: Array.isArray(rm.tents) ? rm.tents : [],
-      doors: rm.doors || {}
+      doors: rm.doors || {},
+      placedDoors: Array.isArray(rm.placedDoors) ? rm.placedDoors : [],
+      interiorWalls: Array.isArray(rm.interiorWalls) ? rm.interiorWalls : [],
+      stairs: Array.isArray(rm.stairs) ? rm.stairs : []
     }));
 
     state.rooms = ensureRoomDoorLinks(state.rooms);
@@ -891,7 +904,10 @@ export function normalizeSimulationState(rawState: SimulationState): SimulationS
         ...rm,
         items: Array.isArray(rm.items) ? rm.items : [],
         tents: Array.isArray(rm.tents) ? rm.tents : [],
-        doors: rm.doors || {}
+        doors: rm.doors || {},
+        placedDoors: Array.isArray(rm.placedDoors) ? rm.placedDoors : [],
+        interiorWalls: Array.isArray(rm.interiorWalls) ? rm.interiorWalls : [],
+        stairs: Array.isArray(rm.stairs) ? rm.stairs : []
       }));
       const linked = ensureRoomDoorLinks(safe);
       return linked.map(rm => {
@@ -926,12 +942,20 @@ export function normalizeSimulationState(rawState: SimulationState): SimulationS
     const activeRooms: Room[] = Array.isArray(state.rooms) && state.rooms.length > 0 ? state.rooms : [state.room];
     const loc = state.outdoorLocation || DEFAULT_OUTDOOR_LOCATION;
     if (!Array.isArray(state.properties) || state.properties.length === 0) {
-      const fallbackShell = generateHouseShell(
+      const indoorRooms = activeRooms.filter(r => r.environmentType !== 'outdoor_garden' && r.environmentType !== 'greenhouse');
+      const maxRoomL = Math.max(0, ...indoorRooms.map(r => r.dimensions?.length || 0));
+      const maxRoomW = Math.max(0, ...indoorRooms.map(r => r.dimensions?.width || 0));
+      const rawFallbackShell = generateHouseShell(
         loc.lat ?? DEFAULT_OUTDOOR_LOCATION.lat,
         loc.lon ?? DEFAULT_OUTDOOR_LOCATION.lon,
         `${loc.cityName || ''} ${loc.state || ''} ${loc.country || ''}`,
         state.outside
       );
+      const fallbackShell = {
+        ...rawFallbackShell,
+        footprintLengthFt: Math.max(rawFallbackShell.footprintLengthFt, maxRoomL),
+        footprintWidthFt: Math.max(rawFallbackShell.footprintWidthFt, maxRoomW)
+      };
       const propId = 'house-primary';
       const initialProps: HouseProperty[] = [{
         id: propId,

@@ -17,7 +17,8 @@ import {
   ArrowRight,
   Loader2,
   Building2,
-  Trees
+  Trees,
+  Pencil
 } from 'lucide-react';
 import { HouseProperty, OutdoorLocation, OutsideConditions } from '../types/sim';
 import {
@@ -59,6 +60,7 @@ interface WorldMapModalProps {
     addressLabel?: string;
     buildingOverride?: BuildingFootprintOverride;
   }) => Promise<void> | void;
+  onRenameProperty?: (propertyId: string, newName: string) => void;
   onDeleteProperty?: (propertyId: string) => void;
   onUpdateLocationOnly: (newLocation: OutdoorLocation) => Promise<void>;
   onUpdateOutdoorCo2?: (co2Ppm: number) => void;
@@ -121,6 +123,7 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
   outdoorCo2Ppm = 420,
   onSelectProperty,
   onAcquireProperty,
+  onRenameProperty,
   onDeleteProperty,
   onUpdateLocationOnly,
   onUpdateOutdoorCo2
@@ -155,7 +158,36 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
   const [acquiring, setAcquiring] = useState(false);
   const [co2Input, setCo2Input] = useState<number>(outdoorCo2Ppm);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [editingPropId, setEditingPropId] = useState<string | null>(null);
+  const [editingPropName, setEditingPropName] = useState('');
   const [sidebarTab, setSidebarTab] = useState<'scout' | 'portfolio'>('scout');
+
+  const startRenameProp = (prop: HouseProperty) => {
+    setConfirmDeleteId(null);
+    setEditingPropId(prop.id);
+    setEditingPropName(prop.name);
+  };
+
+  const commitRenameProp = () => {
+    if (editingPropId && editingPropName.trim()) {
+      onRenameProperty?.(editingPropId, editingPropName.trim());
+    }
+    setEditingPropId(null);
+    setEditingPropName('');
+  };
+
+  const cancelRenameProp = () => {
+    setEditingPropId(null);
+    setEditingPropName('');
+  };
+
+  useEffect(() => {
+    if (!isOpen) {
+      setEditingPropId(null);
+      setEditingPropName('');
+      setConfirmDeleteId(null);
+    }
+  }, [isOpen]);
 
   const scoutCoordinatesRef = useRef<
     (
@@ -163,7 +195,8 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
       lon: number,
       presetPlace?: GeocodedPlace,
       zoomTo?: number,
-      preMatchedBuilding?: OsmBuildingFootprint | null
+      preMatchedBuilding?: OsmBuildingFootprint | null,
+      skipBuildingLookup?: boolean
     ) => Promise<void>
   >(async () => {});
 
@@ -176,16 +209,17 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
     lon: number,
     presetPlace?: GeocodedPlace,
     zoomTo?: number,
-    preMatchedBuilding?: OsmBuildingFootprint | null
+    preMatchedBuilding?: OsmBuildingFootprint | null,
+    skipBuildingLookup: boolean = false
   ) => {
     setLoadingPlot(true);
     setSidebarTab('scout');
     try {
-      // Snap to an OSM building footprint via Overpass (unless selecting an unbuilt preset)
+      // Snap to an OSM building footprint via Overpass (unless selecting a quick-preset city)
       const [matchedBuilding, weatherPkg] = await Promise.all([
         preMatchedBuilding !== undefined
           ? Promise.resolve(preMatchedBuilding)
-          : presetPlace
+          : skipBuildingLookup
             ? Promise.resolve(null)
             : findBuildingAtPoint(lat, lon, visibleBuildingsRef.current),
         getCachedHourlyWeather(lat, lon, simTime, false)
@@ -711,7 +745,7 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
                   <button
                     key={preset.displayName}
                     type="button"
-                    onClick={() => scoutCoordinates(preset.lat, preset.lon, preset, 16)}
+                    onClick={() => scoutCoordinates(preset.lat, preset.lon, preset, 16, undefined, true)}
                     className="px-2.5 py-1 rounded-lg bg-zinc-950/88 hover:bg-zinc-900 border border-zinc-800 hover:border-emerald-500/60 text-[11px] text-zinc-300 hover:text-emerald-300 whitespace-nowrap shadow transition-colors"
                   >
                     {preset.cityName}{preset.state && preset.country === 'US' ? `, ${preset.state}` : `, ${preset.country}`}
@@ -966,30 +1000,119 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
                       <div className="space-y-1.5">
                         {properties.map(prop => {
                           const isActive = prop.id === activeProperty?.id;
+                          const isEditing = editingPropId === prop.id;
                           return (
-                            <button
+                            <div
                               key={prop.id}
-                              type="button"
-                              onClick={() => {
-                                onSelectProperty(prop.id);
-                                mapRef.current?.flyTo([prop.outdoorLocation.lat, prop.outdoorLocation.lon], 13, { duration: 0.7 });
-                              }}
-                              className={`w-full px-3 py-2 rounded-xl border text-left transition-colors flex items-center justify-between gap-2 ${
+                              className={`w-full px-3 py-2 rounded-xl border transition-colors flex items-center justify-between gap-2 ${
                                 isActive
                                   ? 'bg-emerald-950/50 border-emerald-500/70 text-emerald-200'
                                   : 'bg-zinc-950 border-zinc-800 hover:border-zinc-700 text-zinc-300'
                               }`}
                             >
-                              <div className="min-w-0">
-                                <div className="text-xs font-semibold truncate">{prop.name}</div>
-                                <div className="text-[10px] text-zinc-400 truncate">
-                                  {prop.outdoorLocation.cityName} · {prop.rooms.length} {prop.rooms.length === 1 ? 'room' : 'rooms'}
+                              {isEditing ? (
+                                <div className="flex items-center gap-1.5 flex-1 min-w-0">
+                                  <input
+                                    type="text"
+                                    autoFocus
+                                    value={editingPropName}
+                                    onChange={e => setEditingPropName(e.target.value)}
+                                    onKeyDown={e => {
+                                      if (e.key === 'Enter') {
+                                        e.preventDefault();
+                                        commitRenameProp();
+                                      } else if (e.key === 'Escape') {
+                                        e.preventDefault();
+                                        cancelRenameProp();
+                                      }
+                                    }}
+                                    className="flex-1 min-w-0 bg-zinc-900 border border-emerald-500/80 rounded-lg px-2 py-1 text-xs font-medium text-zinc-100 focus:outline-none"
+                                    placeholder="House name"
+                                    maxLength={60}
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={commitRenameProp}
+                                    className="p-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-zinc-950 shrink-0"
+                                    title="Save Name"
+                                  >
+                                    <Check className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={cancelRenameProp}
+                                    className="p-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 shrink-0"
+                                    title="Cancel"
+                                  >
+                                    <X className="w-3.5 h-3.5" />
+                                  </button>
                                 </div>
-                              </div>
-                              <span className="text-[11px] font-mono text-amber-300 tabular-nums shrink-0">
-                                {fmtTemp(prop.outside.tempF, prop.outside.tempC)}
-                              </span>
-                            </button>
+                              ) : (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      onSelectProperty(prop.id);
+                                      mapRef.current?.flyTo([prop.outdoorLocation.lat, prop.outdoorLocation.lon], 16, { duration: 0.7 });
+                                    }}
+                                    className="min-w-0 flex-1 text-left"
+                                  >
+                                    <div className="text-xs font-semibold truncate">{prop.name}</div>
+                                    <div className="text-[10px] text-zinc-400 truncate">
+                                      {prop.outdoorLocation.cityName} · {prop.rooms.length} {prop.rooms.length === 1 ? 'room' : 'rooms'}
+                                    </div>
+                                  </button>
+                                  <span className="text-[11px] font-mono text-amber-300 tabular-nums shrink-0">
+                                    {fmtTemp(prop.outside.tempF, prop.outside.tempC)}
+                                  </span>
+                                  {onRenameProperty && confirmDeleteId !== prop.id && (
+                                    <button
+                                      type="button"
+                                      onClick={() => startRenameProp(prop)}
+                                      className="p-1 rounded-lg text-zinc-500 hover:text-emerald-300 hover:bg-emerald-950/50 transition-colors shrink-0"
+                                      title={`Rename ${prop.name}`}
+                                    >
+                                      <Pencil className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                  {onDeleteProperty && (
+                                    confirmDeleteId === prop.id ? (
+                                      <div className="flex items-center gap-1 shrink-0">
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            onDeleteProperty(prop.id);
+                                            setConfirmDeleteId(null);
+                                          }}
+                                          className="px-2 py-0.5 rounded bg-rose-600 hover:bg-rose-500 text-white text-[10px] font-bold"
+                                        >
+                                          Delete
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => setConfirmDeleteId(null)}
+                                          className="px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-300 text-[10px]"
+                                        >
+                                          No
+                                        </button>
+                                      </div>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setEditingPropId(null);
+                                          setConfirmDeleteId(prop.id);
+                                        }}
+                                        className="p-1 rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-rose-950/50 transition-colors shrink-0"
+                                        title={`Delete ${prop.name}`}
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                      </button>
+                                    )
+                                  )}
+                                </>
+                              )}
+                            </div>
                           );
                         })}
                       </div>
@@ -1002,6 +1125,7 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
                   {properties.map(prop => {
                     const isActive = prop.id === activeProperty?.id;
                     const metrics = getHouseShellMetrics(prop);
+                    const isEditing = editingPropId === prop.id;
                     return (
                       <div
                         key={prop.id}
@@ -1012,13 +1136,62 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
                         }`}
                       >
                         <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-1.5">
-                              <h4 className="text-xs font-bold text-zinc-100 truncate">{prop.name}</h4>
-                              {isActive && (
-                                <span className="text-[10px] font-mono text-emerald-400 shrink-0">· Active</span>
-                              )}
-                            </div>
+                          <div className="min-w-0 flex-1">
+                            {isEditing ? (
+                              <div className="flex items-center gap-1.5">
+                                <input
+                                  type="text"
+                                  autoFocus
+                                  value={editingPropName}
+                                  onChange={e => setEditingPropName(e.target.value)}
+                                  onKeyDown={e => {
+                                    if (e.key === 'Enter') {
+                                      e.preventDefault();
+                                      commitRenameProp();
+                                    } else if (e.key === 'Escape') {
+                                      e.preventDefault();
+                                      cancelRenameProp();
+                                    }
+                                  }}
+                                  className="flex-1 min-w-0 bg-zinc-900 border border-emerald-500/80 rounded-lg px-2 py-1 text-xs font-medium text-zinc-100 focus:outline-none"
+                                  placeholder="House name"
+                                  maxLength={60}
+                                />
+                                <button
+                                  type="button"
+                                  onClick={commitRenameProp}
+                                  className="p-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-zinc-950 shrink-0"
+                                  title="Save Name"
+                                >
+                                  <Check className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={cancelRenameProp}
+                                  className="p-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 shrink-0"
+                                  title="Cancel"
+                                >
+                                  <X className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            ) : (
+                              <div className="flex items-center gap-1.5">
+                                <h4 className="text-xs font-bold text-zinc-100 truncate">{prop.name}</h4>
+                                {isActive && (
+                                  <span className="text-[10px] font-mono text-emerald-400 shrink-0">· Active</span>
+                                )}
+                                {onRenameProperty && (
+                                  <button
+                                    type="button"
+                                    onClick={() => startRenameProp(prop)}
+                                    className="p-0.5 rounded text-zinc-500 hover:text-emerald-300 hover:bg-emerald-950/60 transition-colors shrink-0"
+                                    title={`Rename ${prop.name}`}
+                                  >
+                                    <Pencil className="w-3 h-3" />
+                                  </button>
+                                )}
+                              </div>
+                            )}
                             <div className="text-[11px] text-zinc-400 truncate mt-0.5">
                               {prop.addressLabel || `${prop.outdoorLocation.cityName}, ${prop.outdoorLocation.country}`}
                             </div>
@@ -1053,14 +1226,14 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
                             )}
                             <button
                               type="button"
-                              onClick={() => mapRef.current?.flyTo([prop.outdoorLocation.lat, prop.outdoorLocation.lon], 14, { duration: 0.8 })}
+                              onClick={() => mapRef.current?.flyTo([prop.outdoorLocation.lat, prop.outdoorLocation.lon], 16, { duration: 0.8 })}
                               className="px-2.5 py-1 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-300 text-[11px] font-medium transition-colors"
                             >
                               Show on Map
                             </button>
                           </div>
 
-                          {properties.length > 1 && onDeleteProperty && (
+                          {onDeleteProperty && (
                             confirmDeleteId === prop.id ? (
                               <div className="flex items-center gap-1">
                                 <button
@@ -1069,14 +1242,14 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
                                     onDeleteProperty(prop.id);
                                     setConfirmDeleteId(null);
                                   }}
-                                  className="px-2 py-1 rounded bg-rose-600 hover:bg-rose-500 text-white text-[10px] font-bold"
+                                  className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[10px] font-bold"
                                 >
-                                  Confirm
+                                  Confirm Delete
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => setConfirmDeleteId(null)}
-                                  className="px-2 py-1 rounded bg-zinc-800 text-zinc-300 text-[10px]"
+                                  className="px-2 py-1 rounded-lg bg-zinc-800 text-zinc-300 text-[10px]"
                                 >
                                   Cancel
                                 </button>
@@ -1085,10 +1258,11 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
                               <button
                                 type="button"
                                 onClick={() => setConfirmDeleteId(prop.id)}
-                                className="p-1.5 rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-rose-950/50 transition-colors"
-                                title="Sell / Release Property"
+                                className="flex items-center gap-1 px-2 py-1 rounded-lg text-rose-300/90 hover:text-rose-200 bg-rose-950/40 hover:bg-rose-900/60 border border-rose-900/50 text-[11px] font-medium transition-colors"
+                                title="Delete Property"
                               >
-                                <Trash2 className="w-3.5 h-3.5" />
+                                <Trash2 className="w-3 h-3" />
+                                <span>Delete</span>
                               </button>
                             )
                           )}

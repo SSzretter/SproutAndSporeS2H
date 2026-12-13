@@ -520,6 +520,39 @@ export interface RoomDoorLinks {
   front?: string;  // target roomId
 }
 
+export interface PlacedDoor {
+  id: string;
+  wall: WallSide;
+  offsetFt: number; // position along that wall in feet from origin corner
+  targetType: 'outside' | 'room';
+  targetRoomId?: string;
+  label?: string;
+}
+
+export interface InteriorWall {
+  id: string;
+  x1: number; // feet from left (0..length)
+  y1: number; // feet from back (0..width)
+  x2: number;
+  y2: number;
+  heightFt?: number;
+  thicknessFt?: number;
+  hasDoorway?: boolean;
+  doorOffsetFt?: number; // distance along wall from (x1, y1) where 3ft doorway is centered
+}
+
+export type StairOrientation = 'north' | 'south' | 'east' | 'west';
+
+export interface Staircase {
+  id: string;
+  x: number; // center x in feet
+  y: number; // center y in feet
+  direction: 'up' | 'down';
+  orientation: StairOrientation;
+  targetRoomId?: string;
+  label?: string;
+}
+
 export interface Room {
   id: string;
   name: string;
@@ -527,7 +560,11 @@ export interface Room {
   climate: Climate;
   tents: Tent[];
   items: Item[]; // Items placed directly in the room (outside tents)
-  doors?: RoomDoorLinks; // Connected room IDs per wall (unconnected walls offer green Add Room portals)
+  doors?: RoomDoorLinks; // Legacy/explicit wall room links
+  placedDoors?: PlacedDoor[]; // User-placed doors along exterior/room walls
+  interiorWalls?: InteriorWall[]; // User-placed interior partition walls
+  stairs?: Staircase[]; // User-placed staircases connecting levels up/down
+  floorLevel?: number; // -1 = Basement (below/partially below ground), 0 = Ground Floor, 1 = 2nd Floor, etc.
   environmentType?: RoomEnvironmentType; // 'indoor' | 'outdoor_garden' | 'greenhouse'
   gardenConfig?: GardenLayoutConfig;
   gardenBedCount?: number;

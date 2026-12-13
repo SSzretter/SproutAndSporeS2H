@@ -237,6 +237,7 @@ export const AddRoomModal: React.FC<AddRoomModalProps> = ({
   const [height, setHeight] = useState<number>(8);
   const [environmentType, setEnvironmentType] = useState<RoomEnvironmentType>('indoor');
   const [gardenConfig, setGardenConfig] = useState<GardenLayoutConfig | undefined>(undefined);
+  const [floorLevel, setFloorLevel] = useState<number>(0);
   const [foundationType, setFoundationType] = useState<'conditioned_basement' | 'slab_on_grade' | 'second_floor' | 'attic'>('slab_on_grade');
   const [constructionStandard, setConstructionStandard] = useState<ConstructionStandard>('modern_tight');
   const [wallRValue, setWallRValue] = useState<number>(22);
@@ -257,6 +258,12 @@ export const AddRoomModal: React.FC<AddRoomModalProps> = ({
     setEnvironmentType(preset.environmentType);
     setGardenConfig(preset.gardenConfig);
     setFoundationType(preset.foundationType);
+    setFloorLevel(
+      preset.foundationType === 'conditioned_basement' ? -1
+        : preset.foundationType === 'second_floor' ? 1
+        : preset.foundationType === 'attic' ? 2
+        : 0
+    );
     setConstructionStandard(preset.constructionStandard);
     setWallRValue(preset.wallRValue);
     setAirChangesPerHour(preset.airChangesPerHour);
@@ -310,12 +317,17 @@ export const AddRoomModal: React.FC<AddRoomModalProps> = ({
       id: roomId,
       name: cleanName,
       dimensions: {
-        length: Math.max(6, Math.min(60, Number(length) || 12)),
-        width: Math.max(6, Math.min(60, Number(width) || 12)),
+        length: Math.max(6, Math.min(96, Number(length) || 12)),
+        width: Math.max(6, Math.min(84, Number(width) || 12)),
         height: Math.max(6, Math.min(25, Number(height) || 8)),
         unit: 'ft'
       },
+      floorLevel: isOutdoor ? 0 : floorLevel,
       climate: initialClimate,
+      doors: {},
+      placedDoors: [],
+      interiorWalls: [],
+      stairs: [],
       tents: [],
       items: [],
       environmentType,
@@ -656,6 +668,49 @@ export const AddRoomModal: React.FC<AddRoomModalProps> = ({
             />
           </div>
 
+          {/* Floor Level & Shell Footprint Match (Indoor Rooms) */}
+          {environmentType === 'indoor' && (
+            <div className="flex flex-wrap items-center justify-between gap-2 bg-zinc-950/70 border border-zinc-800 rounded-xl p-2.5">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className="text-[11px] font-semibold text-zinc-400 mr-1">Level:</span>
+                {[
+                  { lvl: -1, label: 'B1 Basement', fnd: 'conditioned_basement' as const },
+                  { lvl: 0, label: '1F Ground', fnd: 'slab_on_grade' as const },
+                  { lvl: 1, label: '2F Upper', fnd: 'second_floor' as const },
+                  { lvl: 2, label: '3F Attic', fnd: 'attic' as const }
+                ].map(opt => (
+                  <button
+                    key={opt.lvl}
+                    type="button"
+                    onClick={() => {
+                      setFloorLevel(opt.lvl);
+                      setFoundationType(opt.fnd);
+                    }}
+                    className={`px-2 py-1 rounded-lg text-[11px] font-semibold border transition-colors ${
+                      floorLevel === opt.lvl
+                        ? 'bg-emerald-600/25 border-emerald-500 text-emerald-300'
+                        : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+              {houseProperty && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLength(houseProperty.shell.footprintLengthFt);
+                    setWidth(houseProperty.shell.footprintWidthFt);
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-sky-300 text-[11px] font-semibold border border-zinc-700"
+                >
+                  Match House Footprint ({houseProperty.shell.footprintLengthFt}′ × {houseProperty.shell.footprintWidthFt}′)
+                </button>
+              )}
+            </div>
+          )}
+
           {/* Dimensions */}
           <div className="grid grid-cols-3 gap-3">
             <div>
@@ -663,7 +718,7 @@ export const AddRoomModal: React.FC<AddRoomModalProps> = ({
               <input
                 type="number"
                 min="6"
-                max="60"
+                max="96"
                 step="0.5"
                 value={length}
                 onChange={e => setLength(parseFloat(e.target.value) || 12)}
@@ -675,7 +730,7 @@ export const AddRoomModal: React.FC<AddRoomModalProps> = ({
               <input
                 type="number"
                 min="6"
-                max="60"
+                max="84"
                 step="0.5"
                 value={width}
                 onChange={e => setWidth(parseFloat(e.target.value) || 12)}

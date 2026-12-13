@@ -101,12 +101,12 @@ function computeFootprintGeometry(ring: [number, number][]): {
     centerLon = avgLon + mx / (111320 * Math.max(0.15, cosLat));
   }
 
-  // Oriented bounding box by sweeping 18 angles (5-degree increments over 0..90°)
+  // Oriented bounding box by sweeping 1-degree increments over 0..90°
   let bestArea = Infinity;
   let bestSpanA = 10;
   let bestSpanB = 8;
 
-  for (let deg = 0; deg < 90; deg += 5) {
+  for (let deg = 0; deg < 90; deg += 1) {
     const rad = (deg * Math.PI) / 180;
     const cosA = Math.cos(rad);
     const sinA = Math.sin(rad);
@@ -132,17 +132,29 @@ function computeFootprintGeometry(ring: [number, number][]): {
     }
   }
 
+  // For L-shaped, U-shaped, or garage-wing houses, the outer bounding rectangle
+  // significantly overstates actual floor area; scale down preserving aspect ratio
+  // so length × width closely reflects the polygon's real square footage.
+  let effSpanA = bestSpanA;
+  let effSpanB = bestSpanB;
+  if (areaSqM > 2 && Number.isFinite(bestArea) && bestArea > areaSqM * 1.12) {
+    const areaRatio = Math.sqrt(areaSqM / bestArea);
+    effSpanA = bestSpanA * areaRatio;
+    effSpanB = bestSpanB * areaRatio;
+  }
+
   const M_TO_FT = 3.28084;
-  // Snap cleanly to 2-ft increments within practical sim shell bounds
-  const rawLenFt = Math.round((bestSpanA * M_TO_FT) / 2) * 2;
-  const rawWidFt = Math.round((bestSpanB * M_TO_FT) / 2) * 2;
+  const snapDim = (ft: number, minFt: number, maxFt: number) => {
+    const clamped = Math.max(minFt, Math.min(maxFt, ft));
+    return clamped < 14 ? Math.round(clamped) : Math.round(clamped / 2) * 2;
+  };
 
   return {
     centerLat,
     centerLon,
-    footprintLengthFt: Math.max(16, Math.min(96, rawLenFt || 38)),
-    footprintWidthFt: Math.max(14, Math.min(84, rawWidFt || 28)),
-    areaSqFt: Math.max(120, Math.round(areaSqM * M_TO_FT * M_TO_FT))
+    footprintLengthFt: effSpanA > 0 ? snapDim(effSpanA * M_TO_FT, 10, 180) : 36,
+    footprintWidthFt: effSpanB > 0 ? snapDim(effSpanB * M_TO_FT, 10, 140) : 26,
+    areaSqFt: Math.max(80, Math.round(areaSqM * M_TO_FT * M_TO_FT))
   };
 }
 
@@ -159,13 +171,47 @@ function parseBuildingWay(el: any): OsmBuildingFootprint | null {
   const tags: Record<string, string> = el.tags || {};
   const geom = computeFootprintGeometry(polygon);
 
-  // Parse story count from OSM tags if present
+  // Parse story count from OSM levels, height tag, or building typology
   const levelsNum = parseFloat(tags['building:levels'] || '');
-  const stories: 1 | 2 | undefined = Number.isFinite(levelsNum)
+  const rawHeight = (tags.height || '').trim().toLowerCase();
+  const heightMeters = rawHeight
+    ? rawHeight.includes('ft') || rawHeight.includes("'")
+      ? parseFloat(rawHeight) * 0.3048
+      : parseFloat(rawHeight)
+    : NaN;
+  const bType = (tags.building || 'yes').toLowerCase();
+  const singleStoryTypes = new Set([
+    'bungalow',
+    'cabin',
+    'shed',
+    'garage',
+    'garages',
+    'carport',
+    'greenhouse',
+    'static_caravan',
+    'hut',
+    'barn',
+    'farm_auxiliary',
+    'kiosk',
+    'roof',
+    'warehouse',
+    'industrial'
+  ]);
+  const multiStoryTypes = new Set(['apartments', 'terrace', 'semidetached_house']);
+
+  let stories: 1 | 2 | undefined = Number.isFinite(levelsNum)
     ? levelsNum >= 2
       ? 2
       : 1
-    : undefined;
+    : Number.isFinite(heightMeters)
+      ? heightMeters >= 6.4
+        ? 2
+        : 1
+      : singleStoryTypes.has(bType)
+        ? 1
+        : multiStoryTypes.has(bType)
+          ? 2
+          : undefined;
 
   const houseStreet = [tags['addr:housenumber'], tags['addr:street']].filter(Boolean).join(' ');
   const cityState = [tags['addr:city'], tags['addr:state'], tags['addr:postcode']].filter(Boolean).join(', ');

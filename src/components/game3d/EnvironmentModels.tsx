@@ -2,12 +2,14 @@ import React, { useRef } from 'react';
 import { useFrame, ThreeEvent } from '@react-three/fiber';
 import { Grid } from '@react-three/drei';
 import * as THREE from 'three';
-import { HouseShellSpec, OutsideConditions, Room, Tent } from '../../types/sim';
+import { HouseShellSpec, InteriorWall, OutsideConditions, Room, Staircase, Tent } from '../../types/sim';
 import { Vec3 } from './coords';
 import { AssetSlot, BreakerPanel, CagedWorkLight, RollerShutter } from './AssetModels';
 import type { WallSide } from '../../types/sim';
 import { roomSurfaces, SurfaceKind, useSurfaceMaps } from './surfaceTextures';
 import { GardenSurroundings, HouseExteriorGrounds } from './OutdoorModels';
+import { getRoomFloorLevel } from '../../utils/houseGenerator';
+import { getDoorFloorCoords } from '../../utils/roomDoorways';
 
 /**
  * A vertical wall panel that fades out whenever the camera is on its outward side,
@@ -96,10 +98,10 @@ function Walls({ length, width, height, color, opacity, metalness, surface }: { 
 }
 
 /** Plain or textured floor plane, `L` × `W` feet centred on the room. */
-function RoomFloor({ L, W, color, surface, onClick }: { L: number; W: number; color: string; surface?: SurfaceKind; onClick: (e: ThreeEvent<MouseEvent>) => void }) {
+function RoomFloor({ L, W, color, surface, onClick, onPointerMove }: { L: number; W: number; color: string; surface?: SurfaceKind; onClick: (e: ThreeEvent<MouseEvent>) => void; onPointerMove?: (e: ThreeEvent<PointerEvent>) => void }) {
   const maps = useSurfaceMaps(surface, L, W);
   return (
-    <mesh rotation={[-Math.PI / 2, 0, 0]} position={[L / 2, 0, W / 2]} onClick={onClick}>
+    <mesh rotation={[-Math.PI / 2, 0, 0]} position={[L / 2, 0, W / 2]} onClick={onClick} onPointerMove={onPointerMove}>
       <planeGeometry args={[L, W]} />
       <meshStandardMaterial
         color={maps ? maps.color : color}
@@ -205,39 +207,65 @@ function GardenFence({ L, W, doorSides }: { L: number; W: number; doorSides: Wal
  * to the exterior door, camera-fading siding facades, and a pitched/parapet roof that fades cleanly
  * whenever looking down or inward so interior grow spaces are never obstructed.
  */
+function computeShellBounds(
+  L: number,
+  W: number,
+  houseShell: HouseShellSpec,
+  outsideDoorSide?: WallSide
+): { shellL: number; shellW: number; minX: number; maxX: number; minZ: number; maxZ: number; cx: number; cz: number; side: WallSide } {
+  const shellL = Math.max(houseShell.footprintLengthFt, L + 1.5);
+  const shellW = Math.max(houseShell.footprintWidthFt, W + 1.5);
+  const side = outsideDoorSide || 'left';
+
+  let minX = (L - shellL) / 2;
+  let minZ = (W - shellW) / 2;
+  if (outsideDoorSide) {
+    if (side === 'left') minX = -0.75;
+    else if (side === 'right') minX = L + 0.75 - shellL;
+    else if (side === 'back') minZ = -0.75;
+    else minZ = W + 0.75 - shellW;
+  }
+  const maxX = minX + shellL;
+  const maxZ = minZ + shellW;
+  return {
+    shellL,
+    shellW,
+    minX,
+    maxX,
+    minZ,
+    maxZ,
+    cx: (minX + maxX) / 2,
+    cz: (minZ + maxZ) / 2,
+    side
+  };
+}
+
 function HouseShellExterior({
   L,
   W,
   H,
   houseShell,
-  outsideDoorSide
+  outsideDoorSide,
+  groundY = 0,
+  isBasement = false,
+  bounds
 }: {
   L: number;
   W: number;
   H: number;
   houseShell: HouseShellSpec;
   outsideDoorSide?: WallSide;
+  groundY?: number;
+  isBasement?: boolean;
+  bounds?: ReturnType<typeof computeShellBounds>;
 }) {
-  const shellL = Math.max(houseShell.footprintLengthFt, L + 4);
-  const shellW = Math.max(houseShell.footprintWidthFt, W + 4);
-  const shellH = houseShell.stories === 2 ? Math.max(H + 3.5, 13.5) : Math.max(H + 1.5, 9.5);
-  const side = outsideDoorSide || 'left';
-
-  let minX = (L - shellL) / 2;
-  let minZ = (W - shellW) / 2;
-  if (side === 'left') {
-    minX = -1.6;
-  } else if (side === 'right') {
-    minX = L + 1.6 - shellL;
-  } else if (side === 'back') {
-    minZ = -1.6;
-  } else {
-    minZ = W + 1.6 - shellW;
-  }
-  const maxX = minX + shellL;
-  const maxZ = minZ + shellW;
-  const cx = (minX + maxX) / 2;
-  const cz = (minZ + maxZ) / 2;
+  const { shellL, shellW, minX, maxX, minZ, maxZ, cx, cz, side } =
+    bounds || computeShellBounds(L, W, houseShell, outsideDoorSide);
+  const aboveGradeH = houseShell.stories === 2 ? Math.max(H + 0.8, 18.5) : Math.max(H + 0.8, 9.5);
+  const baseBottomY = Math.min(0, groundY);
+  const shellTopY = Math.max(H + 0.8, groundY + aboveGradeH);
+  const shellH = shellTopY - baseBottomY;
+  const shellCenterY = baseBottomY + shellH / 2;
 
   const roofMatRef = useRef<THREE.MeshStandardMaterial>(null);
   useFrame(({ camera }) => {
@@ -257,28 +285,44 @@ function HouseShellExterior({
   const isFlat = houseShell.style === 'adobe' || houseShell.style === 'townhouse';
   const roofH = isFlat ? 1.1 : Math.max(3.2, Math.min(7.5, shellW * houseShell.roofPitch * 0.45));
 
-  // Entry porch coordinates aligned right outside the exterior doorway
+  // Entry porch coordinates aligned right outside the exterior doorway (only when an outside door exists)
   const porchPos: Vec3 =
-    side === 'left' ? [minX - 2.2, 0.2, W / 2]
-      : side === 'right' ? [maxX + 2.2, 0.2, W / 2]
-      : side === 'back' ? [L / 2, 0.2, minZ - 2.2]
-      : [L / 2, 0.2, maxZ + 2.2];
+    side === 'left' ? [minX - 2.2, groundY + 0.2, W / 2]
+      : side === 'right' ? [maxX + 2.2, groundY + 0.2, W / 2]
+      : side === 'back' ? [L / 2, groundY + 0.2, minZ - 2.2]
+      : [L / 2, groundY + 0.2, maxZ + 2.2];
   const porchArgs: [number, number, number] =
     side === 'left' || side === 'right' ? [4.4, 0.45, 7.5] : [7.5, 0.45, 4.4];
 
   return (
     <group>
-      {/* Stone/Concrete Foundation Plinth */}
-      <mesh position={[cx, 0.18, cz]} raycast={() => null}>
+      {/* Foundation Sill / Stem Wall Band at grade */}
+      <mesh position={[cx, groundY + 0.18, cz]} raycast={() => null}>
         <boxGeometry args={[shellL + 0.6, 0.4, shellW + 0.6]} />
         <meshStandardMaterial color="#44403c" roughness={0.95} />
       </mesh>
 
-      {/* Exterior Entry Porch Platform */}
-      <mesh position={porchPos} raycast={() => null}>
-        <boxGeometry args={porchArgs} />
-        <meshStandardMaterial color="#78716c" roughness={0.92} />
+      {/* Opaque house subfloor deck at grade (or basement slab) so terrain never shows inside the shell */}
+      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[cx, isBasement ? -0.04 : groundY - 0.02, cz]} raycast={() => null}>
+        <planeGeometry args={[shellL, shellW]} />
+        <meshStandardMaterial color="#27272a" roughness={0.95} />
       </mesh>
+
+      {/* Partially-below-ground concrete basement stem wall collar visible above basement ceiling */}
+      {isBasement && (
+        <mesh position={[cx, Math.max(0.5, groundY / 2), cz]} raycast={() => null}>
+          <boxGeometry args={[shellL + 0.4, groundY, shellW + 0.4]} />
+          <meshStandardMaterial color="#52525b" transparent opacity={0.22} roughness={0.95} depthWrite={false} />
+        </mesh>
+      )}
+
+      {/* Exterior Entry Porch Platform (only rendered once an exterior door is placed) */}
+      {outsideDoorSide && (
+        <mesh position={porchPos} raycast={() => null}>
+          <boxGeometry args={porchArgs} />
+          <meshStandardMaterial color="#78716c" roughness={0.92} />
+        </mesh>
+      )}
 
       {/* Corner Trim Posts */}
       {(
@@ -289,27 +333,32 @@ function HouseShellExterior({
           [maxX, maxZ]
         ] as Array<[number, number]>
       ).map(([px, pz], idx) => (
-        <mesh key={idx} position={[px, shellH / 2, pz]} raycast={() => null}>
+        <mesh key={idx} position={[px, shellCenterY, pz]} raycast={() => null}>
           <boxGeometry args={[0.38, shellH, 0.38]} />
           <meshStandardMaterial color={houseShell.trimColor} roughness={0.75} />
         </mesh>
       ))}
 
       {/* Camera-Fading Exterior Siding Facades */}
-      <FadingWall center={[cx, shellH / 2, minZ]} width={shellL} height={shellH} normal={[0, -1]} color={houseShell.sidingColor} opacity={0.96} fadedOpacity={0.03} nonInteractive />
-      <FadingWall center={[cx, shellH / 2, maxZ]} width={shellL} height={shellH} normal={[0, 1]} color={houseShell.sidingColor} opacity={0.96} fadedOpacity={0.03} nonInteractive />
-      <FadingWall center={[minX, shellH / 2, cz]} width={shellW} height={shellH} normal={[-1, 0]} color={houseShell.sidingColor} opacity={0.96} fadedOpacity={0.03} nonInteractive />
-      <FadingWall center={[maxX, shellH / 2, cz]} width={shellW} height={shellH} normal={[1, 0]} color={houseShell.sidingColor} opacity={0.96} fadedOpacity={0.03} nonInteractive />
+      <FadingWall center={[cx, shellCenterY, minZ]} width={shellL} height={shellH} normal={[0, -1]} color={houseShell.sidingColor} opacity={0.94} fadedOpacity={0.03} nonInteractive />
+      <FadingWall center={[cx, shellCenterY, maxZ]} width={shellL} height={shellH} normal={[0, 1]} color={houseShell.sidingColor} opacity={0.94} fadedOpacity={0.03} nonInteractive />
+      <FadingWall center={[minX, shellCenterY, cz]} width={shellW} height={shellH} normal={[-1, 0]} color={houseShell.sidingColor} opacity={0.94} fadedOpacity={0.03} nonInteractive />
+      <FadingWall center={[maxX, shellCenterY, cz]} width={shellW} height={shellH} normal={[1, 0]} color={houseShell.sidingColor} opacity={0.94} fadedOpacity={0.03} nonInteractive />
 
-      {/* Camera-Fading Roof */}
+      {/* Camera-Fading Roof (scaled along X and Z so hip roof matches rectangular footprint) */}
       {isFlat ? (
-        <mesh position={[cx, shellH + roofH / 2, cz]} raycast={() => null}>
-          <boxGeometry args={[shellL + 0.4, roofH, shellW + 0.4]} />
+        <mesh position={[cx, shellTopY + roofH / 2, cz]} raycast={() => null}>
+          <boxGeometry args={[shellL + 0.5, roofH, shellW + 0.5]} />
           <meshStandardMaterial ref={roofMatRef} color={houseShell.roofColor} transparent opacity={0.1} roughness={0.9} />
         </mesh>
       ) : (
-        <mesh position={[cx, shellH + roofH / 2, cz]} rotation={[0, Math.PI / 4, 0]} raycast={() => null}>
-          <coneGeometry args={[Math.max(shellL, shellW) * 0.72, roofH, 4]} />
+        <mesh
+          position={[cx, shellTopY + roofH / 2, cz]}
+          rotation={[0, Math.PI / 4, 0]}
+          scale={[shellL + 1.0, roofH, shellW + 1.0]}
+          raycast={() => null}
+        >
+          <coneGeometry args={[Math.SQRT1_2, 1, 4]} />
           <meshStandardMaterial ref={roofMatRef} color={houseShell.roofColor} transparent opacity={0.1} roughness={0.9} flatShading />
         </mesh>
       )}
@@ -317,15 +366,44 @@ function HouseShellExterior({
   );
 }
 
+/** High hopper basement egress windows near the ceiling when floorLevel < 0 */
+function BasementWindows({ L, W, H }: { L: number; W: number; H: number }) {
+  const winY = Math.max(2.5, H - 1.15);
+  const windows: Array<{ pos: Vec3; rotY: number }> = [
+    { pos: [L * 0.28, winY, 0.08], rotY: 0 },
+    { pos: [L * 0.72, winY, 0.08], rotY: 0 },
+    { pos: [0.08, winY, W * 0.5], rotY: Math.PI / 2 },
+    { pos: [L - 0.08, winY, W * 0.5], rotY: -Math.PI / 2 }
+  ];
+  return (
+    <group>
+      {windows.map((w, idx) => (
+        <group key={idx} position={w.pos} rotation={[0, w.rotY, 0]} raycast={() => null}>
+          <mesh>
+            <boxGeometry args={[3.2, 1.35, 0.14]} />
+            <meshStandardMaterial color="#3f3f46" roughness={0.8} />
+          </mesh>
+          <mesh position={[0, 0, 0.04]}>
+            <boxGeometry args={[2.8, 1.0, 0.1]} />
+            <meshStandardMaterial color="#bae6fd" emissive="#e0f2fe" emissiveIntensity={0.35} roughness={0.15} metalness={0.2} />
+          </mesh>
+        </group>
+      ))}
+    </group>
+  );
+}
+
 export function RoomModel({
   room,
   onFloorClick,
+  onFloorHover,
   doorSides = [],
   outsideDoorSide,
   houseShell
 }: {
   room: Room;
   onFloorClick: (e: ThreeEvent<MouseEvent>) => void;
+  onFloorHover?: (e: ThreeEvent<PointerEvent>) => void;
   doorSides?: WallSide[];
   outsideDoorSide?: WallSide;
   houseShell?: HouseShellSpec;
@@ -334,9 +412,22 @@ export function RoomModel({
   const { length: L, width: W, height: H } = room.dimensions;
   const isOutdoor = room.environmentType === 'outdoor_garden';
   const isGreenhouse = room.environmentType === 'greenhouse';
-  const floorColor = isOutdoor ? '#3f6212' : isGreenhouse ? '#57534e' : '#27272a';
+  const floorLevel = getRoomFloorLevel(room);
+  const isBasement = !isOutdoor && !isGreenhouse && floorLevel < 0;
+  // Basements sit partially below grade (~6 ft underground, ~2 ft foundation exposed above grade)
+  const groundY = isOutdoor || isGreenhouse
+    ? 0
+    : floorLevel < 0
+      ? Math.max(4.5, H - 2.0) * Math.abs(floorLevel)
+      : -floorLevel * 9.0;
+
+  const floorColor = isOutdoor ? '#3f6212' : isGreenhouse ? '#57534e' : isBasement ? '#3f3f46' : '#27272a';
   const surfaces = roomSurfaces(room);
-  const faintGrid = !!surfaces.floor; // a textured floor only needs a hint of the 1 ft grid
+  const faintGrid = !!surfaces.floor;
+
+  const shellBounds = !isOutdoor && !isGreenhouse && houseShell
+    ? computeShellBounds(L, W, houseShell, outsideDoorSide)
+    : undefined;
 
   return (
     <group>
@@ -345,15 +436,31 @@ export function RoomModel({
         <GardenSurroundings room={room} doorSides={doorSides} outsideDoorSide={outsideDoorSide} houseShell={houseShell} />
       ) : (
         <>
-          <HouseExteriorGrounds L={L} W={W} houseShell={houseShell} outsideDoorSide={outsideDoorSide} />
+          <HouseExteriorGrounds
+            L={L}
+            W={W}
+            houseShell={houseShell}
+            outsideDoorSide={outsideDoorSide}
+            groundY={groundY}
+            shellBounds={shellBounds}
+          />
           {!isGreenhouse && houseShell && (
-            <HouseShellExterior L={L} W={W} H={H} houseShell={houseShell} outsideDoorSide={outsideDoorSide} />
+            <HouseShellExterior
+              L={L}
+              W={W}
+              H={H}
+              houseShell={houseShell}
+              outsideDoorSide={outsideDoorSide}
+              groundY={groundY}
+              isBasement={isBasement}
+              bounds={shellBounds}
+            />
           )}
         </>
       )}
 
       {/* Walkable floor */}
-      <RoomFloor L={L} W={W} color={floorColor} surface={surfaces.floor} onClick={onFloorClick} />
+      <RoomFloor L={L} W={W} color={floorColor} surface={surfaces.floor} onClick={onFloorClick} onPointerMove={onFloorHover} />
       {surfaces.ceiling && <RoomCeiling L={L} W={W} H={H} surface={surfaces.ceiling} />}
       <Grid
         position={[L / 2, 0.005, W / 2]}
@@ -374,7 +481,15 @@ export function RoomModel({
         <Walls length={L} width={W} height={H} color="#e0f2fe" opacity={0.18} />
       ) : (
         <>
-          <Walls length={L} width={W} height={H} color="#3f3f46" opacity={1} surface={surfaces.wall} />
+          <Walls
+            length={L}
+            width={W}
+            height={H}
+            color={isBasement ? '#52525b' : '#3f3f46'}
+            opacity={1}
+            surface={surfaces.wall}
+          />
+          {isBasement && <BasementWindows L={L} W={W} H={H} />}
           <RoomFixtures room={room} doorSides={doorSides} />
         </>
       )}
@@ -400,47 +515,54 @@ import { Doorway, OUTSIDE_DOOR_ID } from '../../utils/roomDoorways';
 export function DoorwayModel({
   door,
   room,
+  highlighted = false,
+  isPreview = false,
   onClick,
+  onRightClick,
   onHover
 }: {
   door: Doorway;
   room: Room;
-  onClick: (door: Doorway) => void;
-  onHover: (door: Doorway | null, e?: ThreeEvent<PointerEvent>) => void;
+  highlighted?: boolean;
+  isPreview?: boolean;
+  onClick?: (door: Doorway) => void;
+  onRightClick?: (door: Doorway) => void;
+  onHover?: (door: Doorway | null, e?: ThreeEvent<PointerEvent>) => void;
 }) {
   const { length: L, width: W } = room.dimensions;
   const isAdd = door.roomId === 'ADD_ROOM';
   const isOutside = door.roomId === OUTSIDE_DOOR_ID || !!door.isExterior;
-  // A garage opens to the outside through a roll-up shutter
   const isShutter = isOutside && /garage|workshop|shed|barn|warehouse/i.test(room.name);
+  const coords = getDoorFloorCoords(door, room);
 
   let position: Vec3;
   let rotation: [number, number, number];
 
   if (door.side === 'left') {
-    position = [0.04, 0, W / 2];
+    position = [0.04, 0, coords.y];
     rotation = [0, Math.PI / 2, 0];
   } else if (door.side === 'right') {
-    position = [L - 0.04, 0, W / 2];
+    position = [L - 0.04, 0, coords.y];
     rotation = [0, -Math.PI / 2, 0];
   } else if (door.side === 'back') {
-    position = [L / 2, 0, 0.04];
+    position = [coords.x, 0, 0.04];
     rotation = [0, 0, 0];
   } else {
-    // 'front'
-    position = [L / 2, 0, W - 0.04];
+    position = [coords.x, 0, W - 0.04];
     rotation = [0, Math.PI, 0];
   }
 
   return (
     <group position={position} rotation={rotation}>
       {/* Outer Door Frame */}
-      <mesh position={[0, 3.5, 0]}>
+      <mesh position={[0, 3.5, 0]} raycast={isPreview ? () => null : undefined}>
         <boxGeometry args={[3.4, 7.2, 0.22]} />
         <meshStandardMaterial 
-          color={isAdd ? '#064e3b' : '#3f3f46'} 
-          emissive={isAdd ? '#047857' : '#000000'}
-          emissiveIntensity={isAdd ? 0.25 : 0}
+          color={isPreview ? '#34d399' : highlighted ? '#fbbf24' : isAdd ? '#064e3b' : '#3f3f46'} 
+          emissive={isPreview ? '#10b981' : highlighted ? '#d97706' : isAdd ? '#047857' : '#000000'}
+          emissiveIntensity={isPreview ? 0.5 : highlighted ? 0.45 : isAdd ? 0.25 : 0}
+          transparent={isPreview}
+          opacity={isPreview ? 0.55 : 1}
           roughness={0.6} 
         />
       </mesh>
@@ -448,15 +570,19 @@ export function DoorwayModel({
       {/* Door Panel (Interactive Click Target) */}
       <mesh
         position={[0, 3.5, 0.02]}
-        onClick={e => { if (e.delta > 5) return; e.stopPropagation(); onClick(door); }}
-        onPointerOver={e => { e.stopPropagation(); onHover(door, e); }}
-        onPointerOut={() => onHover(null)}
+        raycast={isPreview ? () => null : undefined}
+        onClick={onClick ? (e => { if (e.delta > 5) return; e.stopPropagation(); onClick(door); }) : undefined}
+        onContextMenu={onRightClick ? (e => { e.nativeEvent.preventDefault(); if (e.delta > 5) return; e.stopPropagation(); onRightClick(door); }) : undefined}
+        onPointerOver={onHover ? (e => { e.stopPropagation(); onHover(door, e); }) : undefined}
+        onPointerOut={onHover ? (() => onHover(null)) : undefined}
       >
         <boxGeometry args={[3.0, 7.0, 0.16]} />
         <meshStandardMaterial 
-          color={isAdd ? '#047857' : isShutter ? '#52525b' : isOutside ? '#e7e5e4' : '#991b1b'} 
-          emissive={isAdd ? '#10b981' : isOutside ? '#000000' : '#7f1d1d'} 
-          emissiveIntensity={isAdd ? 0.35 : isOutside ? 0 : 0.18} 
+          color={isPreview ? '#6ee7b7' : isAdd ? '#047857' : isShutter ? '#52525b' : isOutside ? '#e7e5e4' : '#991b1b'} 
+          emissive={isPreview ? '#34d399' : highlighted ? '#fbbf24' : isAdd ? '#10b981' : isOutside ? '#000000' : '#7f1d1d'} 
+          emissiveIntensity={isPreview ? 0.35 : highlighted ? 0.3 : isAdd ? 0.35 : isOutside ? 0 : 0.18} 
+          transparent={isPreview}
+          opacity={isPreview ? 0.45 : 1}
           roughness={0.5} 
         />
         {isShutter && (
@@ -607,6 +733,202 @@ export function TentModel({
         <FadingWall center={[0, H / 2, W / 2]} width={W} height={H} normal={[-1, 0]} color="#d4d4d8" opacity={0.35} metalness={0.8} fadedOpacity={0.06} />
         <FadingWall center={[L, H / 2, W / 2]} width={W} height={H} normal={[1, 0]} color="#d4d4d8" opacity={0.35} metalness={0.8} fadedOpacity={0.06} />
       </group>
+    </group>
+  );
+}
+
+/** User-placed interior partition wall inside a room (with optional 3 ft cased doorway opening). */
+export function InteriorWallModel({
+  wall,
+  roomHeight,
+  isPreview = false,
+  highlighted = false,
+  onClick,
+  onHover
+}: {
+  wall: InteriorWall;
+  roomHeight: number;
+  isPreview?: boolean;
+  highlighted?: boolean;
+  onClick?: (wall: InteriorWall, pointX: number, pointZ: number) => void;
+  onHover?: (wall: InteriorWall | null) => void;
+}) {
+  const dx = wall.x2 - wall.x1;
+  const dz = wall.y2 - wall.y1;
+  const len = Math.hypot(dx, dz);
+  if (len < 0.4) return null;
+
+  const angleY = -Math.atan2(dz, dx);
+  const wallH = wall.heightFt ?? Math.min(roomHeight, 8.5);
+  const thick = wall.thicknessFt ?? 0.36;
+  const doorWidth = 3.0;
+  const doorHeight = Math.min(7.0, wallH - 0.5);
+  const canHaveDoor = !!wall.hasDoorway && len >= 3.8;
+  const doorCenter = canHaveDoor
+    ? Math.max(doorWidth / 2 + 0.3, Math.min(len - doorWidth / 2 - 0.3, wall.doorOffsetFt ?? len / 2))
+    : 0;
+
+  const segments: Array<{ start: number; end: number }> = canHaveDoor
+    ? [
+        { start: 0, end: doorCenter - doorWidth / 2 },
+        { start: doorCenter + doorWidth / 2, end: len }
+      ]
+    : [{ start: 0, end: len }];
+
+  const wallColor = isPreview ? '#34d399' : highlighted ? '#fbbf24' : '#d4d4d8';
+  const wallOpacity = isPreview ? 0.55 : 0.9;
+
+  return (
+    <group
+      position={[wall.x1, 0, wall.y1]}
+      rotation={[0, angleY, 0]}
+      onClick={onClick ? (e) => { if (e.delta > 5) return; e.stopPropagation(); onClick(wall, e.point.x, e.point.z); } : undefined}
+      onPointerOver={onHover ? (e) => { e.stopPropagation(); onHover(wall); } : undefined}
+      onPointerOut={onHover ? () => onHover(null) : undefined}
+    >
+      {segments.map((seg, i) => {
+        const segLen = seg.end - seg.start;
+        if (segLen < 0.08) return null;
+        return (
+          <group key={i} position={[seg.start + segLen / 2, wallH / 2, 0]}>
+            <mesh castShadow={!isPreview} receiveShadow={!isPreview} raycast={isPreview ? () => null : undefined}>
+              <boxGeometry args={[segLen, wallH, thick]} />
+              <meshStandardMaterial color={wallColor} transparent={isPreview || wallOpacity < 1} opacity={wallOpacity} roughness={0.85} />
+            </mesh>
+            {/* Dark wooden baseboard & top plate */}
+            {!isPreview && (
+              <>
+                <mesh position={[0, -wallH / 2 + 0.16, 0]} raycast={() => null}>
+                  <boxGeometry args={[segLen + 0.02, 0.32, thick + 0.05]} />
+                  <meshStandardMaterial color="#57534e" roughness={0.8} />
+                </mesh>
+                <mesh position={[0, wallH / 2 - 0.08, 0]} raycast={() => null}>
+                  <boxGeometry args={[segLen + 0.02, 0.16, thick + 0.05]} />
+                  <meshStandardMaterial color="#78716c" roughness={0.8} />
+                </mesh>
+              </>
+            )}
+          </group>
+        );
+      })}
+
+      {/* Doorway header & wooden casing when wall has a doorway */}
+      {canHaveDoor && (
+        <group position={[doorCenter, 0, 0]}>
+          {wallH - doorHeight > 0.15 && (
+            <mesh position={[0, doorHeight + (wallH - doorHeight) / 2, 0]} castShadow={!isPreview}>
+              <boxGeometry args={[doorWidth, wallH - doorHeight, thick]} />
+              <meshStandardMaterial color={wallColor} transparent={isPreview || wallOpacity < 1} opacity={wallOpacity} roughness={0.85} />
+            </mesh>
+          )}
+          {/* Left & right jambs + top lintel */}
+          <mesh position={[-doorWidth / 2 + 0.08, doorHeight / 2, 0]} raycast={() => null}>
+            <boxGeometry args={[0.16, doorHeight, thick + 0.1]} />
+            <meshStandardMaterial color="#78350f" roughness={0.7} />
+          </mesh>
+          <mesh position={[doorWidth / 2 - 0.08, doorHeight / 2, 0]} raycast={() => null}>
+            <boxGeometry args={[0.16, doorHeight, thick + 0.1]} />
+            <meshStandardMaterial color="#78350f" roughness={0.7} />
+          </mesh>
+          <mesh position={[0, doorHeight - 0.08, 0]} raycast={() => null}>
+            <boxGeometry args={[doorWidth + 0.16, 0.18, thick + 0.1]} />
+            <meshStandardMaterial color="#78350f" roughness={0.7} />
+          </mesh>
+        </group>
+      )}
+    </group>
+  );
+}
+
+/** Placed staircase (up to next floor or down into basement) with oak treads and handrails. */
+export function StaircaseModel({
+  stair,
+  roomHeight,
+  isPreview = false,
+  highlighted = false,
+  onClick,
+  onHover
+}: {
+  stair: Staircase;
+  roomHeight: number;
+  isPreview?: boolean;
+  highlighted?: boolean;
+  onClick?: (stair: Staircase) => void;
+  onHover?: (stair: Staircase | null) => void;
+}) {
+  const rotY =
+    stair.orientation === 'north' ? 0
+      : stair.orientation === 'south' ? Math.PI
+      : stair.orientation === 'east' ? -Math.PI / 2
+      : Math.PI / 2;
+
+  const isUp = stair.direction === 'up';
+  const stepCount = 10;
+  const runFt = 7.2;
+  const widthFt = 3.4;
+  const riseTotal = isUp ? Math.min(roomHeight - 0.4, 7.6) : -5.8;
+  const stepRun = runFt / stepCount;
+  const stepRise = riseTotal / stepCount;
+
+  const treadColor = isPreview ? '#34d399' : highlighted ? '#fbbf24' : '#b45309';
+  const railColor = isPreview ? '#6ee7b7' : '#57534e';
+
+  return (
+    <group
+      position={[stair.x, 0, stair.y]}
+      rotation={[0, rotY, 0]}
+      onClick={onClick ? (e) => { if (e.delta > 5) return; e.stopPropagation(); onClick(stair); } : undefined}
+      onPointerOver={onHover ? (e) => { e.stopPropagation(); onHover(stair); } : undefined}
+      onPointerOut={onHover ? () => onHover(null) : undefined}
+    >
+      {/* Base footprint / stairwell opening */}
+      <mesh position={[0, 0.02, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+        <planeGeometry args={[widthFt, runFt]} />
+        <meshStandardMaterial
+          color={isUp ? '#292524' : '#09090b'}
+          transparent={isPreview}
+          opacity={isPreview ? 0.55 : 0.95}
+          roughness={0.95}
+        />
+      </mesh>
+
+      {/* Individual steps */}
+      {Array.from({ length: stepCount }, (_, idx) => {
+        const z = runFt / 2 - (idx + 0.5) * stepRun;
+        const y = (idx + 0.5) * stepRise;
+        return (
+          <mesh
+            key={idx}
+            position={[0, isUp ? y : Math.max(-5.5, y), z]}
+            castShadow={!isPreview}
+            receiveShadow={!isPreview}
+          >
+            <boxGeometry args={[widthFt - 0.24, Math.abs(stepRise) * 0.92, stepRun * 1.04]} />
+            <meshStandardMaterial color={treadColor} transparent={isPreview} opacity={isPreview ? 0.6 : 1} roughness={0.75} />
+          </mesh>
+        );
+      })}
+
+      {/* Left & Right guardrails / posts */}
+      {[-widthFt / 2 + 0.08, widthFt / 2 - 0.08].map((rx, idx) => (
+        <group key={idx} position={[rx, 0, 0]} raycast={() => null}>
+          <mesh position={[0, 1.6, runFt / 2 - 0.15]}>
+            <boxGeometry args={[0.14, 3.2, 0.14]} />
+            <meshStandardMaterial color={railColor} roughness={0.7} />
+          </mesh>
+          <mesh position={[0, isUp ? riseTotal + 1.4 : 1.6, -runFt / 2 + 0.15]}>
+            <boxGeometry args={[0.14, 3.2, 0.14]} />
+            <meshStandardMaterial color={railColor} roughness={0.7} />
+          </mesh>
+          <mesh
+            position={[0, isUp ? riseTotal / 2 + 1.55 : 3.1, 0]}
+            rotation={[isUp ? Math.atan2(riseTotal, runFt) : 0, 0, 0]}
+          >
+            <boxGeometry args={[0.12, 0.12, isUp ? Math.hypot(runFt, riseTotal) : runFt]} />
+            <meshStandardMaterial color={railColor} roughness={0.65} />
+          </mesh>
+        </group>
+      ))}
     </group>
   );
 }

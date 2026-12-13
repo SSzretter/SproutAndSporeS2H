@@ -24,7 +24,10 @@ import {
   Trash2,
   User,
   Dog,
-  Globe
+  Globe,
+  Pencil,
+  Check,
+  X
 } from 'lucide-react';
 import { Room, Tent, OutsideConditions, WeatherType, OutdoorLocation, EnergyCategory, HouseProperty } from '../types/sim';
 import { ENERGY_CATEGORY_LABELS, DEFAULT_ELECTRICITY_RATE_PER_KWH } from '../utils/energy';
@@ -57,6 +60,8 @@ interface ClimateDashboardProps {
   onSelectTent: (tentId: string) => void;
   onSelectActiveRoom?: (roomId: string) => void;
   onSelectProperty?: (propertyId: string) => void;
+  onRenameProperty?: (propertyId: string, newName: string) => void;
+  onDeleteProperty?: (propertyId: string) => void;
   onOpenAddRoom?: () => void;
   onDeleteRoom?: (roomId: string) => void;
   onOpenAddTent: () => void;
@@ -83,6 +88,8 @@ export const ClimateDashboard: React.FC<ClimateDashboardProps> = ({
   onSelectTent,
   onSelectActiveRoom,
   onSelectProperty,
+  onRenameProperty,
+  onDeleteProperty,
   onOpenAddRoom,
   onDeleteRoom,
   onOpenAddTent,
@@ -94,6 +101,28 @@ export const ClimateDashboard: React.FC<ClimateDashboardProps> = ({
 }) => {
   const [tentToDelete, setTentToDelete] = useState<string | null>(null);
   const [roomToDelete, setRoomToDelete] = useState<Room | null>(null);
+  const [propToDelete, setPropToDelete] = useState<string | null>(null);
+  const [editingPropId, setEditingPropId] = useState<string | null>(null);
+  const [editingPropName, setEditingPropName] = useState('');
+
+  const startRenameProp = (prop: HouseProperty) => {
+    setPropToDelete(null);
+    setEditingPropId(prop.id);
+    setEditingPropName(prop.name);
+  };
+
+  const commitRenameProp = () => {
+    if (editingPropId && editingPropName.trim()) {
+      onRenameProperty?.(editingPropId, editingPropName.trim());
+    }
+    setEditingPropId(null);
+    setEditingPropName('');
+  };
+
+  const cancelRenameProp = () => {
+    setEditingPropId(null);
+    setEditingPropName('');
+  };
 
   const formatTemp = (f: number, c: number) => {
     return tempUnit === 'F' ? `${f.toFixed(1)}°F` : `${c.toFixed(1)}°C`;
@@ -131,11 +160,29 @@ export const ClimateDashboard: React.FC<ClimateDashboardProps> = ({
             <Gauge className="w-4 h-4 text-emerald-400" />
             Environmental Climate Matrix
           </h2>
-          <p className="text-xs text-zinc-400">
-            {activeProperty
-              ? `${activeProperty.name} · ${HOUSE_STYLE_LABELS[activeProperty.shell.style]} (${BIOME_LABELS[activeProperty.shell.biome]})`
-              : 'Real-time thermodynamic microclimates (Temp, RH, Light, VPD & CO₂)'}
-          </p>
+          <div className="text-xs text-zinc-400 flex items-center gap-1.5 flex-wrap">
+            {activeProperty ? (
+              <>
+                <span>
+                  <span className="text-zinc-200 font-medium">{activeProperty.name}</span>
+                  {' · '}
+                  {HOUSE_STYLE_LABELS[activeProperty.shell.style]} ({BIOME_LABELS[activeProperty.shell.biome]})
+                </span>
+                {onRenameProperty && editingPropId !== activeProperty.id && (
+                  <button
+                    type="button"
+                    onClick={() => startRenameProp(activeProperty)}
+                    className="p-0.5 rounded text-zinc-500 hover:text-sky-300 hover:bg-zinc-800 transition-colors"
+                    title={`Rename ${activeProperty.name}`}
+                  >
+                    <Pencil className="w-3 h-3" />
+                  </button>
+                )}
+              </>
+            ) : (
+              'Real-time thermodynamic microclimates (Temp, RH, Light, VPD & CO₂)'
+            )}
+          </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {/* World Map & Houses Button */}
@@ -173,8 +220,8 @@ export const ClimateDashboard: React.FC<ClimateDashboardProps> = ({
         </div>
       </div>
 
-      {/* Multi-House Portfolio Switcher Bar */}
-      {properties && properties.length > 1 && (
+      {/* Owned Houses Switcher & Delete Bar */}
+      {properties && properties.length >= 1 && (
         <div className="flex flex-wrap items-center justify-between gap-2.5 bg-zinc-900/60 border border-zinc-800 p-2 rounded-2xl">
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-[10px] font-mono uppercase text-zinc-400 font-semibold px-2 flex items-center gap-1.5">
@@ -184,23 +231,119 @@ export const ClimateDashboard: React.FC<ClimateDashboardProps> = ({
             {properties.map(prop => {
               const isCurrentProp = prop.id === (activePropertyId || activeProperty?.id);
               const metrics = getHouseShellMetrics(prop);
+              const isEditing = editingPropId === prop.id;
               return (
-                <button
+                <div
                   key={prop.id}
-                  type="button"
-                  onClick={() => onSelectProperty?.(prop.id)}
                   className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs transition-all whitespace-nowrap ${
                     isCurrentProp
                       ? 'bg-sky-950/60 border-sky-500/80 text-sky-200 font-bold shadow-sm'
                       : 'bg-zinc-950/80 border-zinc-800 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
                   }`}
                 >
-                  <Home className={`w-3.5 h-3.5 ${isCurrentProp ? 'text-sky-400' : 'text-zinc-500'}`} />
-                  <span className="truncate max-w-[160px]">{prop.name}</span>
-                  <span className="text-[10px] font-mono text-zinc-400 tabular-nums">
-                    {metrics.indoorRoomCount}R · {prop.outdoorLocation.cityName}
-                  </span>
-                </button>
+                  {isEditing ? (
+                    <div className="flex items-center gap-1">
+                      <Home className={`w-3.5 h-3.5 shrink-0 ${isCurrentProp ? 'text-sky-400' : 'text-zinc-500'}`} />
+                      <input
+                        type="text"
+                        autoFocus
+                        value={editingPropName}
+                        onChange={e => setEditingPropName(e.target.value)}
+                        onKeyDown={e => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            commitRenameProp();
+                          } else if (e.key === 'Escape') {
+                            e.preventDefault();
+                            cancelRenameProp();
+                          }
+                        }}
+                        className="w-36 bg-zinc-900 border border-sky-500/80 rounded px-2 py-0.5 text-xs font-medium text-zinc-100 focus:outline-none"
+                        placeholder="House name"
+                        maxLength={60}
+                      />
+                      <button
+                        type="button"
+                        onClick={commitRenameProp}
+                        className="p-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-zinc-950 transition-colors"
+                        title="Save Name"
+                      >
+                        <Check className="w-3 h-3" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={cancelRenameProp}
+                        className="p-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-300 transition-colors"
+                        title="Cancel"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => onSelectProperty?.(prop.id)}
+                        className="flex items-center gap-1.5 text-left"
+                      >
+                        <Home className={`w-3.5 h-3.5 ${isCurrentProp ? 'text-sky-400' : 'text-zinc-500'}`} />
+                        <span className="truncate max-w-[160px]">{prop.name}</span>
+                        <span className="text-[10px] font-mono text-zinc-400 tabular-nums">
+                          {metrics.indoorRoomCount}R · {prop.outdoorLocation.cityName}
+                        </span>
+                      </button>
+                      {onRenameProperty && propToDelete !== prop.id && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            startRenameProp(prop);
+                          }}
+                          className="ml-0.5 p-0.5 rounded text-zinc-500 hover:text-sky-300 hover:bg-sky-950/60 transition-colors"
+                          title={`Rename ${prop.name}`}
+                        >
+                          <Pencil className="w-3 h-3" />
+                        </button>
+                      )}
+                      {onDeleteProperty && (
+                        propToDelete === prop.id ? (
+                          <div className="flex items-center gap-1 ml-1 pl-1.5 border-l border-zinc-700">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onDeleteProperty(prop.id);
+                                setPropToDelete(null);
+                              }}
+                              className="px-1.5 py-0.5 rounded bg-rose-600 hover:bg-rose-500 text-white text-[10px] font-bold"
+                            >
+                              Delete
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setPropToDelete(null)}
+                              className="px-1 py-0.5 rounded bg-zinc-800 text-zinc-300 text-[10px]"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setEditingPropId(null);
+                              setPropToDelete(prop.id);
+                            }}
+                            className="p-0.5 rounded text-zinc-500 hover:text-rose-400 hover:bg-rose-950/50 transition-colors"
+                            title={`Delete ${prop.name}`}
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        )
+                      )}
+                    </>
+                  )}
+                </div>
               );
             })}
           </div>

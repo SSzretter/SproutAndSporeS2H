@@ -424,7 +424,7 @@ export function HouseBackdrop({
 }) {
   const bL = houseShell.footprintLengthFt;
   const bW = houseShell.footprintWidthFt;
-  const wallH = houseShell.stories === 2 ? 15 : 9.5;
+  const wallH = houseShell.stories === 2 ? 18.5 : 9.5;
   const isFlatRoof = houseShell.style === 'adobe' || houseShell.style === 'townhouse';
   const roofH = isFlatRoof ? 1.2 : Math.max(3.5, Math.min(8.5, bW * houseShell.roofPitch * 0.5));
 
@@ -471,12 +471,17 @@ export function HouseBackdrop({
       {/* Roof */}
       {isFlatRoof ? (
         <mesh position={[0, 0.7 + wallH + roofH / 2, 0]} raycast={() => null}>
-          <boxGeometry args={[bL + 0.2, roofH, bW + 0.2]} />
+          <boxGeometry args={[bL + 0.5, roofH, bW + 0.5]} />
           <meshStandardMaterial color={houseShell.roofColor} roughness={0.9} />
         </mesh>
       ) : (
-        <mesh position={[0, 0.7 + wallH + roofH / 2, 0]} rotation={[0, Math.PI / 4, 0]} raycast={() => null}>
-          <coneGeometry args={[Math.max(bL, bW) * 0.74, roofH, 4]} />
+        <mesh
+          position={[0, 0.7 + wallH + roofH / 2, 0]}
+          rotation={[0, Math.PI / 4, 0]}
+          scale={[bL + 1.0, roofH, bW + 1.0]}
+          raycast={() => null}
+        >
+          <coneGeometry args={[Math.SQRT1_2, 1, 4]} />
           <meshStandardMaterial color={houseShell.roofColor} roughness={0.9} flatShading />
         </mesh>
       )}
@@ -505,17 +510,29 @@ export function HouseExteriorGrounds({
   L,
   W,
   houseShell,
-  outsideDoorSide
+  outsideDoorSide,
+  groundY = 0,
+  shellBounds
 }: {
   L: number;
   W: number;
   houseShell?: HouseShellSpec;
   outsideDoorSide?: WallSide;
+  groundY?: number;
+  shellBounds?: { minX: number; maxX: number; minZ: number; maxZ: number };
 }) {
   const biome: ClimateBiome = houseShell?.biome || 'temperate_forest';
   const vis = BIOME_VISUALS[biome];
-  const shellL = Math.max(houseShell?.footprintLengthFt ?? L + 8, L + 4);
-  const shellW = Math.max(houseShell?.footprintWidthFt ?? W + 8, W + 4);
+  const shellL = Math.max(houseShell?.footprintLengthFt ?? L + 8, L + 1.5);
+  const shellW = Math.max(houseShell?.footprintWidthFt ?? W + 8, W + 1.5);
+  const cutMinX = shellBounds?.minX ?? 0;
+  const cutMaxX = shellBounds?.maxX ?? L;
+  const cutMinZ = shellBounds?.minZ ?? 0;
+  const cutMaxZ = shellBounds?.maxZ ?? W;
+  const cutW = cutMaxX - cutMinX;
+  const cutD = cutMaxZ - cutMinZ;
+  const cutCx = (cutMinX + cutMaxX) / 2;
+  const cutCz = (cutMinZ + cutMaxZ) / 2;
 
   const plan = useMemo(() => {
     const seed = houseShell?.seed ?? hashString(`${L}x${W}|${biome}`);
@@ -540,34 +557,60 @@ export function HouseExteriorGrounds({
   const maps = useSurfaceMaps(vis.groundSurface, L + 120, W + 120);
   const doorSide = outsideDoorSide || 'left';
   const walkwayPos: [number, number, number] =
-    doorSide === 'left' ? [-14, -0.01, W / 2]
-      : doorSide === 'right' ? [L + 14, -0.01, W / 2]
-      : doorSide === 'back' ? [L / 2, -0.01, -14]
-      : [L / 2, -0.01, W + 14];
+    doorSide === 'left' ? [-14, 0.02, W / 2]
+      : doorSide === 'right' ? [L + 14, 0.02, W / 2]
+      : doorSide === 'back' ? [L / 2, 0.02, -14]
+      : [L / 2, 0.02, W + 14];
   const walkwayArgs: [number, number] =
     doorSide === 'left' || doorSide === 'right' ? [26, 4.5] : [4.5, 26];
 
+  const isBasementCutout = groundY > 0.1;
+  const margin = 60;
+
   return (
-    <group>
-      {/* Biome Terrain Plane */}
-      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[L / 2, -0.04, W / 2]} raycast={() => null}>
-        <planeGeometry args={[L + 120, W + 120]} />
-        <meshStandardMaterial
-          color={vis.groundTint}
-          map={maps?.map ?? null}
-          normalMap={maps?.normalMap ?? null}
-          normalScale={maps?.normalScale}
-          roughnessMap={maps?.roughnessMap ?? null}
-          aoMap={maps?.aoMap ?? null}
-          roughness={1}
-        />
-      </mesh>
+    <group position={[0, groundY, 0]}>
+      {/* Biome Terrain Plane (cut around full house footprint for partially below-ground basements) */}
+      {isBasementCutout ? (
+        <>
+          <mesh rotation={[-Math.PI / 2, 0, 0]} position={[cutCx, 0, cutMinZ - margin / 2]} raycast={() => null}>
+            <planeGeometry args={[cutW + margin * 2, margin]} />
+            <meshStandardMaterial color={vis.groundTint} map={maps?.map ?? null} roughness={1} />
+          </mesh>
+          <mesh rotation={[-Math.PI / 2, 0, 0]} position={[cutCx, 0, cutMaxZ + margin / 2]} raycast={() => null}>
+            <planeGeometry args={[cutW + margin * 2, margin]} />
+            <meshStandardMaterial color={vis.groundTint} map={maps?.map ?? null} roughness={1} />
+          </mesh>
+          <mesh rotation={[-Math.PI / 2, 0, 0]} position={[cutMinX - margin / 2, 0, cutCz]} raycast={() => null}>
+            <planeGeometry args={[margin, cutD]} />
+            <meshStandardMaterial color={vis.groundTint} map={maps?.map ?? null} roughness={1} />
+          </mesh>
+          <mesh rotation={[-Math.PI / 2, 0, 0]} position={[cutMaxX + margin / 2, 0, cutCz]} raycast={() => null}>
+            <planeGeometry args={[margin, cutD]} />
+            <meshStandardMaterial color={vis.groundTint} map={maps?.map ?? null} roughness={1} />
+          </mesh>
+        </>
+      ) : (
+        <mesh rotation={[-Math.PI / 2, 0, 0]} position={[L / 2, -0.04, W / 2]} raycast={() => null}>
+          <planeGeometry args={[L + 120, W + 120]} />
+          <meshStandardMaterial
+            color={vis.groundTint}
+            map={maps?.map ?? null}
+            normalMap={maps?.normalMap ?? null}
+            normalScale={maps?.normalScale}
+            roughnessMap={maps?.roughnessMap ?? null}
+            aoMap={maps?.aoMap ?? null}
+            roughness={1}
+          />
+        </mesh>
+      )}
 
       {/* Exterior Driveway / Walkway leading from exterior door */}
-      <mesh rotation={[-Math.PI / 2, 0, 0]} position={walkwayPos} raycast={() => null}>
-        <planeGeometry args={walkwayArgs} />
-        <meshStandardMaterial color={vis.drivewayColor} roughness={0.95} />
-      </mesh>
+      {outsideDoorSide && (
+        <mesh rotation={[-Math.PI / 2, 0, 0]} position={walkwayPos} raycast={() => null}>
+          <planeGeometry args={walkwayArgs} />
+          <meshStandardMaterial color={vis.drivewayColor} roughness={0.95} />
+        </mesh>
+      )}
 
       {/* Biome Trees & Boulders */}
       {plan.trees.map((t, i) => (

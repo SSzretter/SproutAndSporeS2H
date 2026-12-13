@@ -1,29 +1,19 @@
-import { Room, WallSide, RoomDoorLinks } from '../types/sim';
+import { Room, WallSide, PlacedDoor } from '../types/sim';
 
 export interface Doorway {
-  roomId: string; // target room id, 'ADD_ROOM' or OUTSIDE_DOOR_ID
+  id?: string;
+  roomId: string; // target room id or OUTSIDE_DOOR_ID
   label: string;
   side: WallSide;
+  offsetFt?: number; // distance along wall in feet (defaults to wall midpoint)
   isReturn?: boolean;
-  /** Leads between indoors and outdoors: the room's own exterior door, or a linked door to/from a garden or greenhouse. */
+  /** Leads between indoors and outdoors: an outside-wall door, or a linked door to/from a garden or greenhouse. */
   isExterior?: boolean;
 }
 
 export const ALL_WALL_SIDES: WallSide[] = ['left', 'right', 'back', 'front'];
-
-/**
- * Every room keeps one exterior door to the outdoors. A door linking it with a garden or greenhouse serves as that;
- * otherwise it is a door of its own (OUTSIDE_DOOR_ID) on a wall that isn't linked to another room.
- */
 export const OUTSIDE_DOOR_ID = 'OUTSIDE';
-// The hub layout links other rooms right, back, then left, so the left wall stays free longest.
-// New rooms are only ever added through green Add Room walls, so the exterior door never moves.
-const OUTSIDE_DOOR_PREFERENCE: WallSide[] = ['left', 'back', 'right', 'front']; // front last: it stands between the camera and the room
 
-/**
- * Returns the complementary opposite wall side for return passages:
- * left <-> right, back <-> front
- */
 export function getOppositeWall(side: WallSide): WallSide {
   switch (side) {
     case 'left':
@@ -50,99 +40,200 @@ export function getWallDisplayName(side: WallSide): string {
   }
 }
 
-/**
- * Auto-populates initial door links between rooms if they were created before
- * explicit door links were tracked, ensuring no rooms become orphaned.
- */
-export function ensureRoomDoorLinks(allRooms: Room[]): Room[] {
-  if (allRooms.length <= 1) return allRooms;
+/** Length of a wall in feet for positioning doors along it. */
+export function getWallLengthFt(room: Room, side: WallSide): number {
+  return side === 'left' || side === 'right' ? room.dimensions.width : room.dimensions.length;
+}
 
-  // Check if any room has doors already set
-  const anyHasDoors = allRooms.some(r => r.doors && Object.keys(r.doors).length > 0);
-  if (anyHasDoors) return allRooms;
+/** Clamps a door offset safely away from corners so the 3 ft frame always fits on the wall. */
+export function clampDoorOffsetFt(room: Room, side: WallSide, offsetFt: number): number {
+  const wallLen = getWallLengthFt(room, side);
+  const halfFrame = Math.min(2.0, wallLen * 0.25);
+  return Math.max(halfFrame, Math.min(wallLen - halfFrame, Math.round(offsetFt * 2) / 2));
+}
 
-  // Auto-connect rooms in a clean spatial star/hub layout from the primary room
-  const [hub, ...others] = allRooms;
-  const hubDoors: RoomDoorLinks = {};
-  const updatedOthers = [...others];
+/** Floor coordinates [x, y] where a doorway sits on the room perimeter. */
+export function getDoorFloorCoords(door: Pick<Doorway, 'side' | 'offsetFt'>, room: Room): { x: number; y: number } {
+  const { length: L, width: W } = room.dimensions;
+  const wallLen = getWallLengthFt(room, door.side);
+  const off = door.offsetFt ?? wallLen / 2;
 
-  const sides: WallSide[] = ['right', 'back', 'left', 'front'];
-  others.forEach((other, idx) => {
-    if (idx < sides.length) {
-      const side = sides[idx];
-      const opp = getOppositeWall(side);
-      hubDoors[side] = other.id;
-      updatedOthers[idx] = {
-        ...other,
-        doors: {
-          ...(other.doors || {}),
-          [opp]: hub.id
-        }
-      };
-    }
-  });
-
-  return [
-    {
-      ...hub,
-      doors: hubDoors
-    },
-    ...updatedOthers
-  ];
+  switch (door.side) {
+    case 'left':
+      return { x: 0, y: off };
+    case 'right':
+      return { x: L, y: off };
+    case 'back':
+      return { x: off, y: 0 };
+    case 'front':
+      return { x: off, y: W };
+  }
 }
 
 /**
- * Resolves the 4 doorways (1 per wall: left, right, back, front) for a given room:
- * - If linked to a room, yields that room transition door.
- * - If not linked, yields an emerald green 'ADD_ROOM' door!
- * When all 4 walls are linked, there are 0 green doors in that room.
+ * Strips dangling links to deleted rooms while preserving only explicit user-placed/saved doors.
+ * Automatic hub/portal doors are intentionally no longer generated.
  */
-export function resolveRoomDoorways(currentRoom: Room, allRooms: Room[]): Doorway[] {
-  // Ensure rooms have links if they exist
-  const migratedRooms = ensureRoomDoorLinks(allRooms);
-  const active = migratedRooms.find(r => r.id === currentRoom.id) || currentRoom;
-  const doors = active.doors || {};
-  const isLinked = (side: WallSide) => {
-    const id = doors[side];
-    return !!id && migratedRooms.some(r => r.id === id && r.id !== active.id);
-  };
-  // A door linking indoors with a garden or greenhouse already is the way outside (or back in)
-  const crossesOutside = (side: WallSide) => {
-    const target = isLinked(side) ? migratedRooms.find(r => r.id === doors[side]) : undefined;
-    return !!target && isOutdoorRoom(target) !== isOutdoorRoom(active);
-  };
-  const hasLinkedExterior = ALL_WALL_SIDES.some(crossesOutside);
-  // Otherwise every room has a way outside: its first unlinked wall gets an exterior door instead of an Add Room portal
-  const outsideSide = hasLinkedExterior ? undefined : OUTSIDE_DOOR_PREFERENCE.find(side => !isLinked(side));
-  const outsideTarget = resolveOutsideDestination(active, migratedRooms);
-  const outsideLabel = !outsideTarget ? '🌳 Outside' : isOutdoorRoom(outsideTarget) ? `🌳 ${outsideTarget.name}` : '🏠 Back inside';
-
-  return ALL_WALL_SIDES.map(side => {
-    if (side === outsideSide) {
-      return { roomId: OUTSIDE_DOOR_ID, label: outsideLabel, side, isReturn: false, isExterior: true };
-    }
-    const linkedRoomId = doors[side];
-    if (linkedRoomId) {
-      const targetRoom = migratedRooms.find(r => r.id === linkedRoomId);
-      if (targetRoom) {
-        return {
-          roomId: targetRoom.id,
-          label: crossesOutside(side) ? `${isOutdoorRoom(targetRoom) ? '🌳' : '🏠'} ${targetRoom.name}` : targetRoom.name,
-          side,
-          isReturn: true,
-          isExterior: crossesOutside(side)
-        };
+export function ensureRoomDoorLinks(allRooms: Room[]): Room[] {
+  const validIds = new Set(allRooms.map(r => r.id));
+  return allRooms.map(rm => {
+    const cleanedPlaced = (rm.placedDoors || []).filter(pd => {
+      if (pd.targetType === 'outside') return true;
+      return !!pd.targetRoomId && validIds.has(pd.targetRoomId) && pd.targetRoomId !== rm.id;
+    });
+    const nextDoors: Partial<Record<WallSide, string>> = {};
+    if (rm.doors) {
+      for (const side of ALL_WALL_SIDES) {
+        const targetId = rm.doors[side];
+        if (targetId && (targetId === OUTSIDE_DOOR_ID || (validIds.has(targetId) && targetId !== rm.id))) {
+          nextDoors[side] = targetId;
+        }
       }
     }
-
-    // Wall is unlinked: offer a green Add Room portal!
     return {
-      roomId: 'ADD_ROOM',
-      label: '➕ New Room',
-      side,
-      isReturn: false
+      ...rm,
+      doors: nextDoors,
+      placedDoors: cleanedPlaced
     };
   });
+}
+
+function isOutdoorRoom(room: Room) {
+  return room.environmentType === 'outdoor_garden' || room.environmentType === 'greenhouse';
+}
+
+/**
+ * Resolves only the explicit doors placed on a room (either via `room.placedDoors` or explicit `room.doors` links).
+ * No automatic green Add Room portals or automatic exterior doors are injected.
+ */
+export function resolveRoomDoorways(currentRoom: Room, allRooms: Room[]): Doorway[] {
+  const active = allRooms.find(r => r.id === currentRoom.id) || currentRoom;
+  const result: Doorway[] = [];
+  const coveredWalls = new Set<WallSide>();
+  const outsideTarget = resolveOutsideDestination(active, allRooms);
+  const defaultOutsideLabel = !outsideTarget
+    ? '🌳 Outside'
+    : isOutdoorRoom(outsideTarget)
+      ? `🌳 ${outsideTarget.name}`
+      : '🏠 Back inside';
+
+  // 1. User-placed explicit doors (support exact offsets along walls)
+  for (const pd of active.placedDoors || []) {
+    if (pd.targetType === 'outside') {
+      coveredWalls.add(pd.wall);
+      result.push({
+        id: pd.id,
+        roomId: OUTSIDE_DOOR_ID,
+        label: pd.label || defaultOutsideLabel,
+        side: pd.wall,
+        offsetFt: clampDoorOffsetFt(active, pd.wall, pd.offsetFt),
+        isReturn: false,
+        isExterior: true
+      });
+    } else if (pd.targetRoomId) {
+      const targetRoom = allRooms.find(r => r.id === pd.targetRoomId && r.id !== active.id);
+      if (targetRoom) {
+        const crosses = isOutdoorRoom(targetRoom) !== isOutdoorRoom(active);
+        coveredWalls.add(pd.wall);
+        result.push({
+          id: pd.id,
+          roomId: targetRoom.id,
+          label: pd.label || (crosses ? `${isOutdoorRoom(targetRoom) ? '🌳' : '🏠'} ${targetRoom.name}` : targetRoom.name),
+          side: pd.wall,
+          offsetFt: clampDoorOffsetFt(active, pd.wall, pd.offsetFt),
+          isReturn: true,
+          isExterior: crosses
+        });
+      }
+    }
+  }
+
+  // 2. Legacy explicit `doors` wall links (for rooms connected via Add Room / saved data)
+  const doors = active.doors || {};
+  for (const side of ALL_WALL_SIDES) {
+    const linkedId = doors[side];
+    if (!linkedId) continue;
+
+    // Avoid duplicating a wall already added via placedDoors to the same target
+    if (linkedId === OUTSIDE_DOOR_ID) {
+      if (!result.some(d => d.side === side && d.roomId === OUTSIDE_DOOR_ID)) {
+        result.push({
+          id: `legacy-out-${side}`,
+          roomId: OUTSIDE_DOOR_ID,
+          label: defaultOutsideLabel,
+          side,
+          offsetFt: getWallLengthFt(active, side) / 2,
+          isReturn: false,
+          isExterior: true
+        });
+      }
+      continue;
+    }
+
+    const targetRoom = allRooms.find(r => r.id === linkedId && r.id !== active.id);
+    if (targetRoom && !result.some(d => d.side === side && d.roomId === targetRoom.id)) {
+      const crosses = isOutdoorRoom(targetRoom) !== isOutdoorRoom(active);
+      result.push({
+        id: `legacy-${side}-${targetRoom.id}`,
+        roomId: targetRoom.id,
+        label: crosses ? `${isOutdoorRoom(targetRoom) ? '🌳' : '🏠'} ${targetRoom.name}` : targetRoom.name,
+        side,
+        offsetFt: getWallLengthFt(active, side) / 2,
+        isReturn: true,
+        isExterior: crosses
+      });
+    }
+  }
+
+  return result;
+}
+
+/**
+ * Adds a placed door to a room (without disturbing other doors on the same or other walls).
+ */
+export function addPlacedDoorToRoom(
+  room: Room,
+  params: {
+    wall: WallSide;
+    offsetFt?: number;
+    targetType: 'outside' | 'room';
+    targetRoomId?: string;
+    label?: string;
+  }
+): Room {
+  const wallLen = getWallLengthFt(room, params.wall);
+  const safeOffset = clampDoorOffsetFt(room, params.wall, params.offsetFt ?? wallLen / 2);
+  const newDoor: PlacedDoor = {
+    id: `door-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    wall: params.wall,
+    offsetFt: safeOffset,
+    targetType: params.targetType,
+    targetRoomId: params.targetRoomId,
+    label: params.label
+  };
+
+  const existing = (room.placedDoors || []).filter(
+    // Replace if clicking nearly on top of an existing door on the same wall
+    d => !(d.wall === params.wall && Math.abs(d.offsetFt - safeOffset) < 2.2)
+  );
+
+  return {
+    ...room,
+    placedDoors: [...existing, newDoor]
+  };
+}
+
+export function removeDoorFromRoom(room: Room, doorId: string, side?: WallSide): Room {
+  const nextPlaced = (room.placedDoors || []).filter(d => d.id !== doorId);
+  const nextDoors = { ...(room.doors || {}) };
+  if (side && doorId.startsWith('legacy-')) {
+    delete nextDoors[side];
+  }
+  return {
+    ...room,
+    placedDoors: nextPlaced,
+    doors: nextDoors
+  };
 }
 
 /**
@@ -152,63 +243,73 @@ export function resolveRoomDoorways(currentRoom: Room, allRooms: Room[]): Doorwa
 export function connectRooms(
   sourceRoom: Room,
   targetRoom: Room,
-  sourceWall: WallSide
+  sourceWall: WallSide,
+  sourceOffsetFt?: number
 ): { updatedSource: Room; updatedTarget: Room } {
   const oppWall = getOppositeWall(sourceWall);
 
-  const updatedSource: Room = {
-    ...sourceRoom,
-    doors: {
-      ...(sourceRoom.doors || {}),
-      [sourceWall]: targetRoom.id
+  const updatedSource = addPlacedDoorToRoom(
+    {
+      ...sourceRoom,
+      doors: {
+        ...(sourceRoom.doors || {}),
+        [sourceWall]: targetRoom.id
+      }
+    },
+    {
+      wall: sourceWall,
+      offsetFt: sourceOffsetFt,
+      targetType: 'room',
+      targetRoomId: targetRoom.id
     }
-  };
+  );
 
-  const updatedTarget: Room = {
-    ...targetRoom,
-    doors: {
-      ...(targetRoom.doors || {}),
-      [oppWall]: sourceRoom.id
+  const updatedTarget = addPlacedDoorToRoom(
+    {
+      ...targetRoom,
+      doors: {
+        ...(targetRoom.doors || {}),
+        [oppWall]: sourceRoom.id
+      }
+    },
+    {
+      wall: oppWall,
+      targetType: 'room',
+      targetRoomId: sourceRoom.id
     }
-  };
+  );
 
   return { updatedSource, updatedTarget };
 }
 
 /**
- * Finds the first free wall side in a room that does not have a connected room.
+ * Finds the first wall side in a room that has no door placed yet.
  */
 export function findFirstFreeWall(room: Room, allRooms: Room[]): WallSide | null {
   const doorways = resolveRoomDoorways(room, allRooms);
-  const free = doorways.find(d => d.roomId === 'ADD_ROOM');
-  return free ? free.side : null;
+  const used = new Set(doorways.map(d => d.side));
+  return ALL_WALL_SIDES.find(s => !used.has(s)) || null;
 }
 
 /**
  * Calculates player spawn position & facing direction when entering a room from a door wall.
  */
-export function getDoorSpawnPoint(room: Room, enteredFromWall: WallSide): { x: number; y: number; facing: number } {
+export function getDoorSpawnPoint(room: Room, enteredFromWall: WallSide, offsetFt?: number): { x: number; y: number; facing: number } {
   const { length: L, width: W } = room.dimensions;
+  const wallLen = getWallLengthFt(room, enteredFromWall);
+  const off = clampDoorOffsetFt(room, enteredFromWall, offsetFt ?? wallLen / 2);
   const margin = 2.0;
 
   switch (enteredFromWall) {
     case 'left':
-      // Entered from left wall, facing +X (east)
-      return { x: margin, y: W / 2, facing: Math.PI / 2 };
+      return { x: margin, y: off, facing: Math.PI / 2 };
     case 'right':
-      // Entered from right wall, facing -X (west)
-      return { x: Math.max(margin, L - margin), y: W / 2, facing: -Math.PI / 2 };
+      return { x: Math.max(margin, L - margin), y: off, facing: -Math.PI / 2 };
     case 'back':
-      // Entered from back wall, facing +Z (south)
-      return { x: L / 2, y: margin, facing: 0 };
+      return { x: off, y: margin, facing: 0 };
     case 'front':
-      // Entered from front wall, facing -Z (north)
-      return { x: L / 2, y: Math.max(margin, W - margin), facing: Math.PI };
+      return { x: off, y: Math.max(margin, W - margin), facing: Math.PI };
   }
-}
-
-function isOutdoorRoom(room: Room) {
-  return room.environmentType === 'outdoor_garden' || room.environmentType === 'greenhouse';
 }
 
 /** The wall holding a room's exterior door (its own, or a linked door to/from outdoors), or null if it has none. */
@@ -219,7 +320,7 @@ export function getOutsideDoorSide(room: Room, allRooms: Room[]): WallSide | nul
 /**
  * Where a room's exterior door leads. From an indoor room: the first outdoor garden, else the first greenhouse.
  * From a garden or greenhouse: back inside, to `preferredIndoorId` (the room the cultivator came from) if it
- * still exists, else the first indoor room. Null when there is nowhere to go.
+ * still exists, else the first indoor room. Null when there is no garden room created yet.
  */
 export function resolveOutsideDestination(current: Room, allRooms: Room[], preferredIndoorId?: string): Room | null {
   const others = allRooms.filter(r => r.id !== current.id);

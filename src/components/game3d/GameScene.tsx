@@ -1,7 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import { Canvas, useFrame, useThree, ThreeEvent } from '@react-three/fiber';
 import * as THREE from 'three';
-import { HouseShellSpec, OutsideConditions, Room, Tent, Item, PlantItem, MushroomItem, EquipmentItem, PersonItem, Position3D } from '../../types/sim';
+import { HouseShellSpec, InteriorWall, OutsideConditions, Room, Staircase, Tent, Item, PlantItem, MushroomItem, EquipmentItem, PersonItem, Position3D } from '../../types/sim';
 import { ROLE_METADATA, isCropHarvestReady } from '../../utils/npcWorker';
 import { tentWorldOrigin, itemWorldPosition, isCeilingMounted, Vec3 } from './coords';
 import { PlantModel } from './PlantModel';
@@ -9,7 +9,8 @@ import { MushroomModel } from './MushroomModel';
 import { EquipmentModel, HeatMatMount } from './EquipmentModel';
 import { OccupantModel, PlayerAvatar, PlayerState } from './CharacterModels';
 import { NpcAgent } from './NpcAgent';
-import { RoomModel, TentModel, DoorwayModel, Doorway, ITEM_USER_DATA } from './EnvironmentModels';
+import { RoomModel, TentModel, DoorwayModel, Doorway, InteriorWallModel, StaircaseModel, ITEM_USER_DATA } from './EnvironmentModels';
+import { getDoorFloorCoords } from '../../utils/roomDoorways';
 import { LabelProjector, LabelLayer, WorldLabel, LabelRegistry } from './ScreenLabels';
 import { FollowCamera, OcclusionFader, TENT_USER_DATA, CameraFocus } from './FollowCamera';
 import { SceneEnvironment, KeyLight, GrowLightSpot, ShadowManager, ContactShadowDecal, CASTS_SHADOW_USER_DATA } from './SceneFx';
@@ -27,7 +28,14 @@ export type { PlayerState } from './CharacterModels';
 export type HoverTarget =
   | { kind: 'item'; item: Item; tentId?: string }
   | { kind: 'tent'; tent: Tent }
-  | { kind: 'door'; door: Doorway };
+  | { kind: 'door'; door: Doorway }
+  | { kind: 'wall'; wall: InteriorWall }
+  | { kind: 'stair'; stair: Staircase };
+
+export type BuildPreview =
+  | { kind: 'wall'; wall: InteriorWall }
+  | { kind: 'door'; door: Doorway }
+  | { kind: 'stair'; stair: Staircase };
 
 /** Short-lived action popup, anchored at room-floor feet (x, y). */
 export interface FloatingText {
@@ -49,6 +57,7 @@ interface GameSceneProps {
   hoverTarget?: HoverTarget | null;
   // The item / tent picked with a left click; the wheel and middle-drag act on it until it is deselected
   selectedTarget?: HoverTarget | null;
+  buildPreview?: BuildPreview | null;
   floatingTexts: FloatingText[];
   playerRef: React.MutableRefObject<PlayerState>;
   cameraYawRef: React.MutableRefObject<number>;
@@ -56,7 +65,11 @@ interface GameSceneProps {
   onClickItem: (item: Item, tentId: string | undefined, worldPos: Vec3, hitPoint?: Vec3) => void;
   onClickTent: (tent: Tent) => void;
   onClickDoor: (door: Doorway) => void;
+  onRightClickDoor?: (door: Doorway) => void;
+  onClickWall?: (wall: InteriorWall, pointX: number, pointZ: number) => void;
+  onClickStair?: (stair: Staircase) => void;
   onClickFloor: (x: number, y: number) => void;
+  onFloorHover?: (x: number, y: number) => void;
   onRightClickItem: (item: Item, tentId: string | undefined) => void;
   onRightClickTent: (tent: Tent) => void;
   onDeselect: () => void; // Left click on nothing at all
@@ -661,27 +674,21 @@ function buildWorldLabels(
     });
   }
   for (const door of doorways) {
-    let x: number;
-    let z: number;
-    if (door.side === 'left') {
-      x = 0;
-      z = room.dimensions.width / 2;
-    } else if (door.side === 'right') {
-      x = room.dimensions.length;
-      z = room.dimensions.width / 2;
-    } else if (door.side === 'back') {
-      x = room.dimensions.length / 2;
-      z = 0;
-    } else {
-      x = room.dimensions.length / 2;
-      z = room.dimensions.width;
-    }
+    const coords = getDoorFloorCoords(door, room);
     const isAdd = door.roomId === 'ADD_ROOM';
-    labels.push({ 
-      id: `door-${door.side}`, 
-      position: [x, 7.4, z], 
-      text: door.label, 
-      variant: isAdd ? 'doorAdd' : 'door' 
+    labels.push({
+      id: door.id ? `door-${door.id}` : `door-${door.side}-${Math.round(coords.x)}-${Math.round(coords.y)}`,
+      position: [coords.x, 7.4, coords.y],
+      text: door.label,
+      variant: isAdd ? 'doorAdd' : 'door'
+    });
+  }
+  for (const stair of room.stairs || []) {
+    labels.push({
+      id: `stair-${stair.id}`,
+      position: [stair.x, stair.direction === 'up' ? 6.2 : 3.4, stair.y],
+      text: stair.label || (stair.direction === 'up' ? '⬆️ Stairs Up' : '⬇️ Stairs Down'),
+      variant: hoveredId === stair.id ? 'tentActive' : 'door'
     });
   }
   const roomItems = [...room.items, ...room.tents.flatMap(t => t.items)];
@@ -810,7 +817,7 @@ function buildWorldLabels(
 const isInGrowSpace = (item: Item) => item.category !== 'person' || !item.dutyStatus || item.dutyStatus === 'working';
 
 function SceneContent(props: GameSceneProps & { labels: WorldLabel[]; labelRegistry: LabelRegistry }) {
-  const { room, houseShell, outside, simTime, doorways, hoveredId, playerRef, cameraYawRef, onHover, onClickItem, onClickTent, onClickDoor, onClickFloor, onRightClickItem, onRightClickTent, labels, labelRegistry } = props;
+  const { room, houseShell, outside, simTime, doorways, hoveredId, buildPreview, playerRef, cameraYawRef, onHover, onClickItem, onClickTent, onClickDoor, onRightClickDoor, onClickWall, onClickStair, onClickFloor, onFloorHover, onRightClickItem, onRightClickTent, labels, labelRegistry } = props;
   const sel = props.selectedTarget;
   const selectedId = !sel ? null : sel.kind === 'item' ? sel.item.id : sel.kind === 'tent' ? sel.tent.id : null;
   const hour = new Date(simTime).getHours();
@@ -820,20 +827,55 @@ function SceneContent(props: GameSceneProps & { labels: WorldLabel[]; labelRegis
     onClickFloor(e.point.x, e.point.z);
   };
 
+  const handleFloorMove = (e: ThreeEvent<PointerEvent>) => {
+    if (onFloorHover) onFloorHover(e.point.x, e.point.z);
+  };
+
   return (
     <>
       <SceneLighting room={room} simTime={simTime} houseShell={houseShell} />
       <CameraRig playerRef={playerRef} cameraYawRef={cameraYawRef} room={room} selectedTarget={props.selectedTarget} hoverTarget={props.hoverTarget} onUpdateItemPosition={props.onUpdateItemPosition} onUpdateTentPosition={props.onUpdateTentPosition} onCameraFocusChange={props.onCameraFocusChange} />
-      <RoomModel room={room} houseShell={houseShell} outside={outside} onFloorClick={handleFloorClick} doorSides={doorways.map(d => d.side)} outsideDoorSide={doorways.find(d => d.isExterior)?.side} />
-      {doorways.map(door => (
+      <RoomModel room={room} houseShell={houseShell} outside={outside} onFloorClick={handleFloorClick} onFloorHover={onFloorHover ? handleFloorMove : undefined} doorSides={doorways.map(d => d.side)} outsideDoorSide={doorways.find(d => d.isExterior)?.side} />
+      {doorways.map((door, idx) => (
         <DoorwayModel
-          key={`${door.side}-${door.roomId}`}
+          key={door.id || `${door.side}-${door.roomId}-${idx}`}
           door={door}
           room={room}
+          highlighted={hoveredId === (door.id || door.roomId)}
           onClick={onClickDoor}
+          onRightClick={onRightClickDoor}
           onHover={d => onHover(d ? { kind: 'door', door: d } : null)}
         />
       ))}
+      {(room.interiorWalls || []).map(wall => (
+        <InteriorWallModel
+          key={wall.id}
+          wall={wall}
+          roomHeight={room.dimensions.height}
+          highlighted={hoveredId === wall.id}
+          onClick={onClickWall}
+          onHover={w => onHover(w ? { kind: 'wall', wall: w } : null)}
+        />
+      ))}
+      {(room.stairs || []).map(stair => (
+        <StaircaseModel
+          key={stair.id}
+          stair={stair}
+          roomHeight={room.dimensions.height}
+          highlighted={hoveredId === stair.id}
+          onClick={onClickStair}
+          onHover={s => onHover(s ? { kind: 'stair', stair: s } : null)}
+        />
+      ))}
+      {buildPreview?.kind === 'wall' && (
+        <InteriorWallModel wall={buildPreview.wall} roomHeight={room.dimensions.height} isPreview />
+      )}
+      {buildPreview?.kind === 'door' && (
+        <DoorwayModel door={buildPreview.door} room={room} isPreview />
+      )}
+      {buildPreview?.kind === 'stair' && (
+        <StaircaseModel stair={buildPreview.stair} roomHeight={room.dimensions.height} isPreview />
+      )}
       {room.tents.map(tent => (
         <group key={tent.id}>
           {/* Tagged so the follow camera's occlusion fader can fade the tent shell (not its contents) */}

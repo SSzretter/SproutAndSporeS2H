@@ -13,7 +13,6 @@ import {
 } from '../types/sim';
 import { calculateVPD } from './physics';
 import { createHvacRegister } from './roomThermal';
-import { connectRooms } from './roomDoorways';
 import { createRng, hashString } from './rng';
 
 export const HOUSE_STYLE_LABELS: Record<HouseStyle, string> = {
@@ -136,22 +135,37 @@ export function generateHouseShell(
   const palettes = STYLE_PALETTES[style];
   const palette = palettes[Math.floor(rng() * palettes.length)];
 
-  // House footprint in clean 2-ft increments (uses real OSM building dimensions if matched)
+  // House footprint in clean increments (uses real OSM building dimensions if matched,
+  // otherwise realistic residential proportions per architectural style)
+  const snapShellDim = (ft: number, minFt: number, maxFt: number) => {
+    const clamped = Math.max(minFt, Math.min(maxFt, ft));
+    return clamped < 14 ? Math.round(clamped) : Math.round(clamped / 2) * 2;
+  };
+  const styleDefaults: Record<HouseStyle, { minL: number; spanL: number; minW: number; spanW: number }> = {
+    colonial: { minL: 34, spanL: 4, minW: 24, spanW: 3 },
+    craftsman: { minL: 32, spanL: 4, minW: 24, spanW: 4 },
+    bungalow: { minL: 30, spanL: 4, minW: 24, spanW: 3 },
+    adobe: { minL: 32, spanL: 4, minW: 24, spanW: 4 },
+    alpine: { minL: 28, spanL: 5, minW: 22, spanW: 4 },
+    townhouse: { minL: 20, spanL: 4, minW: 32, spanW: 4 }
+  };
+  const def = styleDefaults[style];
   const footprintLengthFt = buildingOverride?.footprintLengthFt
-    ? Math.max(16, Math.min(96, Math.round(buildingOverride.footprintLengthFt / 2) * 2))
-    : style === 'townhouse'
-      ? 26 + Math.floor(rng() * 5) * 2
-      : 36 + Math.floor(rng() * 6) * 2;
+    ? snapShellDim(buildingOverride.footprintLengthFt, 10, 180)
+    : def.minL + Math.floor(rng() * def.spanL) * 2;
   const footprintWidthFt = buildingOverride?.footprintWidthFt
-    ? Math.max(14, Math.min(84, Math.round(buildingOverride.footprintWidthFt / 2) * 2))
-    : style === 'townhouse'
-      ? 34 + Math.floor(rng() * 5) * 2
-      : 28 + Math.floor(rng() * 5) * 2;
+    ? snapShellDim(buildingOverride.footprintWidthFt, 10, 140)
+    : def.minW + Math.floor(rng() * def.spanW) * 2;
+  const areaFt = footprintLengthFt * footprintWidthFt;
   const stories: 1 | 2 = buildingOverride?.stories
     ? buildingOverride.stories
     : style === 'bungalow' || style === 'adobe'
-      ? (rng() > 0.72 ? 2 : 1)
-      : (rng() > 0.28 ? 2 : 1);
+      ? (rng() > 0.78 ? 2 : 1)
+      : style === 'townhouse'
+        ? 2
+        : areaFt < 680
+          ? 1
+          : (rng() > 0.35 ? 2 : 1);
   const roofPitch = style === 'alpine' ? 0.68
     : style === 'adobe' ? 0.08
     : style === 'townhouse' ? 0.12
@@ -208,6 +222,115 @@ export function previewHouseBlueprint(
   };
 }
 
+export function getRoomFloorLevel(room: Room | undefined): number {
+  if (!room) return 0;
+  if (typeof room.floorLevel === 'number' && Number.isFinite(room.floorLevel)) {
+    return Math.round(room.floorLevel);
+  }
+  if (room.foundationType === 'conditioned_basement') return -1;
+  if (room.foundationType === 'second_floor') return 1;
+  if (room.foundationType === 'attic') return 2;
+  return 0;
+}
+
+export function getFloorLevelLabel(level: number): string {
+  if (level <= -2) return `Sub-Basement (${level}F)`;
+  if (level === -1) return 'Basement (B1)';
+  if (level === 0) return 'Ground Floor (1F)';
+  if (level === 1) return '2nd Floor (2F)';
+  if (level === 2) return '3rd Floor / Attic (3F)';
+  return `Level ${level + 1} (${level + 1}F)`;
+}
+
+export function createOutdoorYardForProperty(params: {
+  shell: HouseShellSpec;
+  outside: OutsideConditions;
+  outdoorCo2Ppm?: number;
+  propertyId?: string;
+}): Room {
+  const { shell, outside, outdoorCo2Ppm, propertyId } = params;
+  const yardInfo = defaultGardenForBiome(shell.biome);
+  const co2Baseline = outdoorCo2Ppm ?? outside.co2Ppm ?? 420;
+  const yardClimate: Climate = {
+    tempF: outside.tempF,
+    tempC: outside.tempC,
+    rh: outside.rh,
+    lightPPFD: outside.lightPPFD,
+    vpdKpa: calculateVPD(outside.tempF, outside.rh, outside.lightPPFD),
+    co2Ppm: co2Baseline
+  };
+
+  return {
+    id: `room-${propertyId || Date.now()}-yard-${Math.random().toString(36).slice(2, 5)}`,
+    name: yardInfo.name,
+    dimensions: { length: 34, width: 26, height: 12, unit: 'ft' },
+    floorLevel: 0,
+    environmentType: 'outdoor_garden',
+    gardenConfig: yardInfo.config,
+    constructionStandard: 'older_drafty',
+    wallRValue: 1,
+    airChangesPerHour: 10.0,
+    foundationType: 'slab_on_grade',
+    adjacentSpaceTempF: outside.tempF,
+    roomCo2BaselinePpm: co2Baseline,
+    climate: yardClimate,
+    doors: {},
+    placedDoors: [],
+    interiorWalls: [],
+    stairs: [],
+    tents: [],
+    items: []
+  };
+}
+
+export function createFloorLevelRoom(params: {
+  shell?: HouseShellSpec;
+  referenceRoom: Room;
+  targetLevel: number;
+  outside: OutsideConditions;
+  outdoorCo2Ppm?: number;
+}): Room {
+  const { shell, referenceRoom, targetLevel, outside, outdoorCo2Ppm } = params;
+  const isBasement = targetLevel < 0;
+  const isAttic = targetLevel >= 2;
+  const length = shell?.footprintLengthFt ?? referenceRoom.dimensions.length;
+  const width = shell?.footprintWidthFt ?? referenceRoom.dimensions.width;
+  const height = isBasement ? 8 : isAttic ? 7.5 : 9;
+  const co2Baseline = outdoorCo2Ppm ?? outside.co2Ppm ?? referenceRoom.roomCo2BaselinePpm ?? 420;
+  const isCold = outside.tempF < 64;
+  const targetTemp = isBasement ? 66 : isCold ? 70 : 72;
+
+  const newRoom: Room = {
+    id: `room-lvl-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+    name: getFloorLevelLabel(targetLevel),
+    dimensions: { length, width, height, unit: 'ft' },
+    floorLevel: targetLevel,
+    environmentType: 'indoor',
+    constructionStandard: referenceRoom.constructionStandard || 'colonial_2005',
+    foundationType: isBasement ? 'conditioned_basement' : isAttic ? 'attic' : targetLevel === 1 ? 'second_floor' : 'slab_on_grade',
+    wallRValue: isBasement ? 19 : referenceRoom.wallRValue || 19,
+    airChangesPerHour: referenceRoom.airChangesPerHour || 0.35,
+    adjacentSpaceTempF: isBasement ? 58 : targetTemp,
+    roomCo2BaselinePpm: co2Baseline,
+    climate: {
+      tempF: targetTemp,
+      tempC: parseFloat((((targetTemp - 32) * 5) / 9).toFixed(1)),
+      rh: isBasement ? 56 : 52,
+      lightPPFD: 12,
+      vpdKpa: calculateVPD(targetTemp, isBasement ? 56 : 52, 12),
+      co2Ppm: co2Baseline
+    },
+    doors: {},
+    placedDoors: [],
+    interiorWalls: [],
+    stairs: [],
+    tents: [],
+    items: []
+  };
+  newRoom.items = [createHvacRegister(newRoom, isCold ? 'heat' : 'cool', targetTemp)];
+  return newRoom;
+}
+
 export function generateHouseForLocation(params: {
   location: OutdoorLocation;
   outside: OutsideConditions;
@@ -225,9 +348,9 @@ export function generateHouseForLocation(params: {
   const propId = `house-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
   const houseName = (customName || '').trim() || `${location.cityName} ${styleLabel.replace('2005 ', '')}`;
 
-  // Starter interior room inside the generated house shell: open shell floor ready for carving rooms or tents
-  const shellRoomLength = Math.min(28, Math.max(14, Math.round(shell.footprintLengthFt * 0.55)));
-  const shellRoomWidth = Math.min(22, Math.max(12, Math.round(shell.footprintWidthFt * 0.55)));
+  // Start with a single large open room sized to the actual house structure (no automatic doors)
+  const shellRoomLength = shell.footprintLengthFt;
+  const shellRoomWidth = shell.footprintWidthFt;
   const co2Baseline = location.customCo2Ppm ?? outside.co2Ppm ?? 420;
   const isColdClimate = outside.tempF < 64;
   const registerMode: 'cool' | 'heat' = isColdClimate ? 'heat' : 'cool';
@@ -242,51 +365,26 @@ export function generateHouseForLocation(params: {
     co2Ppm: co2Baseline
   };
 
-  let shellRoom: Room = {
+  const shellRoom: Room = {
     id: `room-${propId}-main`,
-    name: `${styleLabel.replace('2005 ', '')} Main Shell`,
+    name: `${styleLabel.replace('2005 ', '')} Main Floor`,
     dimensions: { length: shellRoomLength, width: shellRoomWidth, height: 9, unit: 'ft' },
+    floorLevel: 0,
     constructionStandard: palette.standard,
     wallRValue: palette.wallR,
     airChangesPerHour: palette.ach,
-    foundationType: shell.style === 'colonial' ? 'conditioned_basement' : 'slab_on_grade',
+    foundationType: 'slab_on_grade',
     adjacentSpaceTempF: targetIndoorTempF,
     roomCo2BaselinePpm: co2Baseline,
     climate: starterClimate,
+    doors: {},
+    placedDoors: [],
+    interiorWalls: [],
+    stairs: [],
     tents: [],
     items: []
   };
   shellRoom.items = [createHvacRegister(shellRoom, registerMode, targetIndoorTempF)];
-
-  // Auto-generated Outside Yard connected directly via the exterior wall door
-  const yardInfo = defaultGardenForBiome(shell.biome);
-  const yardClimate: Climate = {
-    tempF: outside.tempF,
-    tempC: outside.tempC,
-    rh: outside.rh,
-    lightPPFD: outside.lightPPFD,
-    vpdKpa: calculateVPD(outside.tempF, outside.rh, outside.lightPPFD),
-    co2Ppm: co2Baseline
-  };
-
-  const yardRoom: Room = {
-    id: `room-${propId}-yard`,
-    name: yardInfo.name,
-    dimensions: { length: 34, width: 26, height: 12, unit: 'ft' },
-    environmentType: 'outdoor_garden',
-    gardenConfig: yardInfo.config,
-    constructionStandard: 'older_drafty',
-    wallRValue: 1,
-    airChangesPerHour: 10.0,
-    foundationType: 'slab_on_grade',
-    adjacentSpaceTempF: outside.tempF,
-    roomCo2BaselinePpm: co2Baseline,
-    climate: yardClimate,
-    tents: [],
-    items: []
-  };
-
-  const { updatedSource, updatedTarget } = connectRooms(shellRoom, yardRoom, 'left');
 
   return {
     id: propId,
@@ -295,8 +393,8 @@ export function generateHouseForLocation(params: {
     outdoorLocation: location,
     outside,
     shell,
-    rooms: [updatedSource, updatedTarget],
-    activeRoomId: updatedSource.id,
+    rooms: [shellRoom],
+    activeRoomId: shellRoom.id,
     acquiredAt: simTime
   };
 }

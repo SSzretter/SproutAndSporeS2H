@@ -15,7 +15,7 @@ import {
   Dimensions,
   HouseProperty
 } from './types/sim';
-import { loadSimulation, saveSimulation, resetSimulation, importSimulationJson, getLocalSavedMeta, normalizeSimulationState } from './utils/storage';
+import { loadSimulation, saveSimulation, resetSimulation, importSimulationJson, getLocalSavedMeta, normalizeSimulationState, createDefaultSimulationState } from './utils/storage';
 import { simulateEnvironmentTick } from './utils/physics';
 import { simulateNpcRoomTick } from './utils/npcWorker';
 import { syncItemGeometry, placeItemInFreeSpace, syncRoomRacks, placeNewRoomContents, clampItemPosition } from './utils/spatial';
@@ -23,7 +23,7 @@ import { isGrowRack } from './utils/growRacks';
 import { migrateEquipmentLinks } from './utils/equipmentLinks';
 import { getPlantStageStartSize } from './utils/plantLifecycle';
 import { getCachedHourlyWeather, getOutdoorConditionsForSimTime, CachedWeatherPackage } from './utils/weatherService';
-import { generateHouseForLocation, getActiveProperty, syncActivePropertyOnState, switchActiveProperty } from './utils/houseGenerator';
+import { generateHouseForLocation, getActiveProperty, syncActivePropertyOnState, switchActiveProperty, createFloorLevelRoom, getRoomFloorLevel } from './utils/houseGenerator';
 import { HeaderClock } from './components/HeaderClock';
 import { ClimateDashboard } from './components/ClimateDashboard';
 import { InteractiveFloorplan } from './components/InteractiveFloorplan';
@@ -616,14 +616,42 @@ export default function App() {
     setTimeout(() => setCloudToast(null), 4500);
   }, []);
 
-  // Sell / remove an extra property
+  // Sell / delete any owned property (even the last one resets to a clean plot and opens the World Map)
   const handleDeleteProperty = useCallback((propertyId: string) => {
+    let deletedLast = false;
+    let deletedName = '';
     setState(prev => {
       const synced = syncActivePropertyOnState(prev);
       const props = synced.properties || [];
-      if (props.length <= 1) return prev;
       const target = props.find(p => p.id === propertyId);
+      deletedName = target?.name || 'Property';
       const remaining = props.filter(p => p.id !== propertyId);
+
+      if (remaining.length === 0) {
+        deletedLast = true;
+        const fresh = createDefaultSimulationState();
+        const next: SimulationState = {
+          ...fresh,
+          simTime: synced.simTime,
+          tempUnit: synced.tempUnit,
+          electricityRatePerKWh: synced.electricityRatePerKWh,
+          harvests: synced.harvests,
+          journal: [
+            ...synced.journal,
+            {
+              id: `j-${Date.now()}`,
+              time: synced.simTime,
+              type: 'warning',
+              category: 'general',
+              title: 'Property Deleted',
+              message: `Deleted "${deletedName}" and cleared plot.`
+            }
+          ]
+        };
+        broadcastSimulationState(next);
+        return next;
+      }
+
       const nextActiveProp = synced.activePropertyId === propertyId
         ? remaining[0]
         : (remaining.find(p => p.id === synced.activePropertyId) || remaining[0]);
@@ -638,14 +666,58 @@ export default function App() {
             time: switched.simTime,
             type: 'warning',
             category: 'general',
-            title: 'Property Sold',
-            message: `Released "${target?.name || propertyId}" from portfolio.`
+            title: 'Property Deleted',
+            message: `Deleted "${deletedName}" from your portfolio.`
           }
         ]
       };
       broadcastSimulationState(next);
       return next;
     });
+
+    if (deletedLast) {
+      setIsLocationModalOpen(true);
+      setCloudToast({ message: `Deleted "${deletedName}". Pick a new house on the World Map!`, type: 'info' });
+    } else {
+      setCloudToast({ message: `Deleted "${deletedName}".`, type: 'info' });
+    }
+    setTimeout(() => setCloudToast(null), 4000);
+  }, []);
+
+  // Rename any owned property
+  const handleRenameProperty = useCallback((propertyId: string, newName: string) => {
+    const trimmed = newName.trim();
+    if (!trimmed) return;
+    let renamedFrom = '';
+    setState(prev => {
+      const synced = syncActivePropertyOnState(prev);
+      const props = synced.properties || [];
+      const target = props.find(p => p.id === propertyId);
+      if (!target || target.name === trimmed) return prev;
+      renamedFrom = target.name;
+      const nextProperties = props.map(p => (p.id === propertyId ? { ...p, name: trimmed } : p));
+      const next: SimulationState = {
+        ...synced,
+        properties: nextProperties,
+        journal: [
+          ...synced.journal,
+          {
+            id: `j-${Date.now()}`,
+            time: synced.simTime,
+            type: 'info',
+            category: 'general',
+            title: 'Property Renamed',
+            message: `Renamed "${renamedFrom}" to "${trimmed}".`
+          }
+        ]
+      };
+      broadcastSimulationState(next);
+      return next;
+    });
+    if (renamedFrom) {
+      setCloudToast({ message: `Renamed house to "${trimmed}".`, type: 'success' });
+      setTimeout(() => setCloudToast(null), 3500);
+    }
   }, []);
 
   // Temperature unit toggle
@@ -1151,11 +1223,15 @@ export default function App() {
 
   const handleAddItem = useCallback((addedItem: Item, tentId?: string | null) => handleAddItems([addedItem], tentId), [handleAddItems]);
 
-  // Add Room
+  // Add Room (only attaches a doorway if an explicit source wall was requested)
   const handleAddRoom = useCallback((addedRoom: Room) => {
     // Starter tents and gear come without positions: lay them out (lights up top, not on the floor)
     const rawNewRoom: Room = placeNewRoomContents({
       ...addedRoom,
+      doors: addedRoom.doors || {},
+      placedDoors: addedRoom.placedDoors || [],
+      interiorWalls: addedRoom.interiorWalls || [],
+      stairs: addedRoom.stairs || [],
       items: addedRoom.items.map(syncItemGeometry),
       tents: addedRoom.tents.map(t => ({ ...t, items: t.items.map(syncItemGeometry) }))
     });
@@ -1163,21 +1239,26 @@ export default function App() {
       const currentRooms = prev.rooms && prev.rooms.length > 0 ? prev.rooms : [prev.room];
       const activeR = currentRooms.find(r => r.id === (prev.activeRoomId || prev.room.id)) || currentRooms[0];
       
-      let wallToConnect = addRoomSourceWall;
-      if (!wallToConnect) {
-        wallToConnect = findFirstFreeWall(activeR, currentRooms) || 'right';
-      }
+      let updatedRooms: Room[];
+      let finalTarget = rawNewRoom;
+      let logMsg = `Added "${rawNewRoom.name}" to your property.`;
 
-      const { updatedSource, updatedTarget } = connectRooms(activeR, rawNewRoom, wallToConnect);
-      const updatedRooms = currentRooms.map(r => r.id === updatedSource.id ? updatedSource : r).concat([updatedTarget]);
+      if (addRoomSourceWall) {
+        const { updatedSource, updatedTarget } = connectRooms(activeR, rawNewRoom, addRoomSourceWall);
+        finalTarget = updatedTarget;
+        updatedRooms = currentRooms.map(r => r.id === updatedSource.id ? updatedSource : r).concat([updatedTarget]);
+        logMsg = `Connected ${updatedTarget.name} through the ${getWallDisplayName(addRoomSourceWall)} of ${updatedSource.name}.`;
+      } else {
+        updatedRooms = [...currentRooms, rawNewRoom];
+      }
 
       const nextState = syncActivePropertyOnState({
         ...prev,
         rooms: updatedRooms,
-        activeRoomId: updatedTarget.id,
-        room: updatedTarget,
+        activeRoomId: finalTarget.id,
+        room: finalTarget,
         selectedType: 'room',
-        selectedId: updatedTarget.id,
+        selectedId: finalTarget.id,
         selectedParentTentId: null,
         journal: [
           ...prev.journal,
@@ -1186,8 +1267,8 @@ export default function App() {
             time: prev.simTime,
             type: 'action',
             category: 'general',
-            title: `🚪 New Room Built: ${updatedTarget.name}`,
-            message: `Connected ${updatedTarget.name} through the ${getWallDisplayName(wallToConnect)} of ${updatedSource.name}.`
+            title: `Room Added: ${finalTarget.name}`,
+            message: logMsg
           }
         ]
       });
@@ -1515,6 +1596,7 @@ export default function App() {
             onOpenHarvestModal={() => setIsHarvestModalOpen(true)}
             onOpenWorldMap={() => setIsLocationModalOpen(true)}
             onSelectProperty={handleSelectProperty}
+            onRenameProperty={handleRenameProperty}
             onOpenCloudSimulations={() => {
               if (currentUser) {
                 setIsCloudSimsModalOpen(true);
@@ -1594,6 +1676,8 @@ export default function App() {
               onSelectTent={handleSelectTent}
               onSelectActiveRoom={handleSelectActiveRoom}
               onSelectProperty={handleSelectProperty}
+              onRenameProperty={handleRenameProperty}
+              onDeleteProperty={handleDeleteProperty}
               onOpenAddRoom={handleOpenAddRoom}
               onDeleteRoom={handleDeleteRoom}
               onOpenAddTent={() => {
@@ -1651,6 +1735,25 @@ export default function App() {
                 onSelectTent={handleSelectTent}
                 onSelectItem={handleSelectItem}
                 onSelectActiveRoom={handleSelectActiveRoom}
+                onUpdateRoom={handleUpdateRoom}
+                onCreateFloorLevel={(targetLevel) => {
+                  const currentRooms = state.rooms && state.rooms.length > 0 ? state.rooms : [state.room];
+                  const existing = currentRooms.find(
+                    r => r.environmentType !== 'outdoor_garden' && r.environmentType !== 'greenhouse' && getRoomFloorLevel(r) === targetLevel
+                  );
+                  if (existing) {
+                    handleSelectActiveRoom(existing.id);
+                    return;
+                  }
+                  const newLevelRoom = createFloorLevelRoom({
+                    shell: activeProperty?.shell,
+                    referenceRoom: activeRoom,
+                    targetLevel,
+                    outside: state.outside,
+                    outdoorCo2Ppm: state.outside.co2Ppm
+                  });
+                  handleAddRoom(newLevelRoom);
+                }}
                 onOpenAddRoom={handleOpenAddRoom}
                 onDeleteTent={handleDeleteTent}
                 onDeleteItem={handleDeleteItem}
@@ -1740,6 +1843,7 @@ export default function App() {
         outdoorCo2Ppm={state.outside.co2Ppm || state.outdoorLocation.customCo2Ppm || 420}
         onSelectProperty={handleSelectProperty}
         onAcquireProperty={handleAcquireProperty}
+        onRenameProperty={handleRenameProperty}
         onDeleteProperty={handleDeleteProperty}
         onUpdateLocationOnly={handleUpdateOutdoorLocation}
         onUpdateOutdoorCo2={handleUpdateOutdoorCo2}
