@@ -23,10 +23,12 @@ import {
   Building,
   Trash2,
   User,
-  Dog
+  Dog,
+  Globe
 } from 'lucide-react';
-import { Room, Tent, OutsideConditions, WeatherType, OutdoorLocation, EnergyCategory } from '../types/sim';
+import { Room, Tent, OutsideConditions, WeatherType, OutdoorLocation, EnergyCategory, HouseProperty } from '../types/sim';
 import { ENERGY_CATEGORY_LABELS, DEFAULT_ELECTRICITY_RATE_PER_KWH } from '../utils/energy';
+import { HOUSE_STYLE_LABELS, BIOME_LABELS, getHouseShellMetrics } from '../utils/houseGenerator';
 
 const ENERGY_CATEGORY_COLORS: Record<EnergyCategory, string> = {
   lighting: 'bg-yellow-400',
@@ -45,12 +47,16 @@ interface ClimateDashboardProps {
   room: Room;
   rooms?: Room[];
   activeRoomId?: string;
+  properties?: HouseProperty[];
+  activePropertyId?: string;
+  activeProperty?: HouseProperty;
   selectedId: string | null;
   selectedType: 'room' | 'tent' | 'item' | null;
   tempUnit: 'F' | 'C';
   onSelectRoom: () => void;
   onSelectTent: (tentId: string) => void;
   onSelectActiveRoom?: (roomId: string) => void;
+  onSelectProperty?: (propertyId: string) => void;
   onOpenAddRoom?: () => void;
   onDeleteRoom?: (roomId: string) => void;
   onOpenAddTent: () => void;
@@ -67,12 +73,16 @@ export const ClimateDashboard: React.FC<ClimateDashboardProps> = ({
   room,
   rooms = [],
   activeRoomId,
+  properties = [],
+  activePropertyId,
+  activeProperty,
   selectedId,
   selectedType,
   tempUnit,
   onSelectRoom,
   onSelectTent,
   onSelectActiveRoom,
+  onSelectProperty,
   onOpenAddRoom,
   onDeleteRoom,
   onOpenAddTent,
@@ -122,26 +132,31 @@ export const ClimateDashboard: React.FC<ClimateDashboardProps> = ({
             Environmental Climate Matrix
           </h2>
           <p className="text-xs text-zinc-400">
-            Real-time thermodynamic microclimates (Temp, RH, Light, VPD & CO₂) with 2005 Colonial House physics
+            {activeProperty
+              ? `${activeProperty.name} · ${HOUSE_STYLE_LABELS[activeProperty.shell.style]} (${BIOME_LABELS[activeProperty.shell.biome]})`
+              : 'Real-time thermodynamic microclimates (Temp, RH, Light, VPD & CO₂)'}
           </p>
         </div>
-        <div className="flex items-center gap-2">
-          {/* Outdoor Location Button */}
+        <div className="flex flex-wrap items-center gap-2">
+          {/* World Map & Houses Button */}
           <button
             onClick={onOpenLocationModal}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 text-sky-400 text-xs font-medium border border-sky-950/80 transition-colors shadow-sm"
-            title="Set Outdoor ZIP Code & Atmospheric Baseline CO2"
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 text-sky-400 text-xs font-medium border border-sky-950/80 transition-colors shadow-sm whitespace-nowrap"
+            title="Open World Property Map to buy houses anywhere on Earth or switch locations"
           >
-            <MapPin className="w-3.5 h-3.5" />
-            <span>{outdoorLocation.cityName}, {outdoorLocation.state || 'US'} ({outdoorLocation.zipCode})</span>
+            <Globe className="w-3.5 h-3.5" />
+            <span>
+              World Map · {outdoorLocation.cityName}, {outdoorLocation.state || outdoorLocation.country}
+              {properties.length > 1 ? ` (${properties.length} Houses)` : ''}
+            </span>
           </button>
 
           {/* Add Room Button */}
           {onOpenAddRoom && (
             <button
               onClick={onOpenAddRoom}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-850 text-emerald-400 text-xs font-medium border border-emerald-900/50 hover:border-emerald-700/70 transition-all shadow-sm"
-              title="Add New Facility Room"
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-850 text-emerald-400 text-xs font-medium border border-emerald-900/50 hover:border-emerald-700/70 transition-all shadow-sm whitespace-nowrap"
+              title="Add New Facility Room Inside House or Yard"
             >
               <Building className="w-3.5 h-3.5" />
               <span>+ Add Room</span>
@@ -150,13 +165,55 @@ export const ClimateDashboard: React.FC<ClimateDashboardProps> = ({
 
           <button
             onClick={onOpenAddTent}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600/90 hover:bg-emerald-500 text-white text-xs font-medium transition-all shadow-md shadow-emerald-950/40 hover:scale-[1.02]"
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600/90 hover:bg-emerald-500 text-white text-xs font-medium transition-all shadow-md shadow-emerald-950/40 whitespace-nowrap"
           >
             <Plus className="w-3.5 h-3.5" />
             <span>+ Add Standard Tent</span>
           </button>
         </div>
       </div>
+
+      {/* Multi-House Portfolio Switcher Bar */}
+      {properties && properties.length > 1 && (
+        <div className="flex flex-wrap items-center justify-between gap-2.5 bg-zinc-900/60 border border-zinc-800 p-2 rounded-2xl">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[10px] font-mono uppercase text-zinc-400 font-semibold px-2 flex items-center gap-1.5">
+              <Globe className="w-3.5 h-3.5 text-sky-400" />
+              <span>Owned Houses ({properties.length}):</span>
+            </span>
+            {properties.map(prop => {
+              const isCurrentProp = prop.id === (activePropertyId || activeProperty?.id);
+              const metrics = getHouseShellMetrics(prop);
+              return (
+                <button
+                  key={prop.id}
+                  type="button"
+                  onClick={() => onSelectProperty?.(prop.id)}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs transition-all whitespace-nowrap ${
+                    isCurrentProp
+                      ? 'bg-sky-950/60 border-sky-500/80 text-sky-200 font-bold shadow-sm'
+                      : 'bg-zinc-950/80 border-zinc-800 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
+                  }`}
+                >
+                  <Home className={`w-3.5 h-3.5 ${isCurrentProp ? 'text-sky-400' : 'text-zinc-500'}`} />
+                  <span className="truncate max-w-[160px]">{prop.name}</span>
+                  <span className="text-[10px] font-mono text-zinc-400 tabular-nums">
+                    {metrics.indoorRoomCount}R · {prop.outdoorLocation.cityName}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+          <button
+            type="button"
+            onClick={onOpenLocationModal}
+            className="flex items-center gap-1 px-2.5 py-1 rounded-xl bg-zinc-950 hover:bg-zinc-850 text-sky-400 text-[11px] font-semibold border border-zinc-800 hover:border-sky-700/60 transition-all ml-auto whitespace-nowrap"
+          >
+            <Plus className="w-3 h-3" />
+            <span>Buy House on Map</span>
+          </button>
+        </div>
+      )}
 
       {/* Multi-Room Switcher Bar */}
       {rooms && rooms.length > 0 && (
@@ -243,11 +300,11 @@ export const ClimateDashboard: React.FC<ClimateDashboardProps> = ({
               </div>
               <button
                 onClick={onOpenLocationModal}
-                className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-sky-950/80 border border-sky-800 text-sky-300 hover:bg-sky-900/80 transition-colors flex items-center gap-1"
-                title="Change ZIP Code"
+                className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-sky-950/80 border border-sky-800 text-sky-300 hover:bg-sky-900/80 transition-colors flex items-center gap-1 whitespace-nowrap"
+                title="Open World Map"
               >
                 <MapPin className="w-2.5 h-2.5" />
-                {outdoorLocation.zipCode}
+                {outdoorLocation.zipCode || `${outdoorLocation.lat.toFixed(1)},${outdoorLocation.lon.toFixed(1)}`}
               </button>
             </div>
 
@@ -356,7 +413,7 @@ export const ClimateDashboard: React.FC<ClimateDashboardProps> = ({
                       Lung Room
                     </span>
                     <span className="text-[9px] font-mono px-1 rounded bg-zinc-800 text-zinc-400 border border-zinc-700">
-                      2005 Colonial R-19
+                      {activeProperty ? HOUSE_STYLE_LABELS[activeProperty.shell.style] : '2005 Colonial'} R-{room.wallRValue ?? 19}
                     </span>
                   </div>
                   <h3 className="text-sm font-bold text-zinc-100 group-hover:text-emerald-300 transition-colors truncate max-w-[150px]">

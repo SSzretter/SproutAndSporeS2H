@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import { Environment, Lightformer } from '@react-three/drei';
 import * as THREE from 'three';
-import { Item, Room, Tent } from '../../types/sim';
+import { ClimateBiome, Item, Room, Tent } from '../../types/sim';
 import { getAttachedPosition } from '../../utils/equipmentLinks';
 import { isCeilingMounted, itemWorldPosition, tentWorldOrigin } from './coords';
 
@@ -20,12 +20,24 @@ import { isCeilingMounted, itemWorldPosition, tentWorldOrigin } from './coords';
 /** Marks a subtree whose meshes cast shadows even though it isn't an item (the player avatar). */
 export const CASTS_SHADOW_USER_DATA = { castsShadow: true };
 
-export function SceneEnvironment({ exposed, daylight }: { exposed: boolean; daylight: number }) {
+const BIOME_DAY_SKY: Record<ClimateBiome, string> = {
+  temperate_forest: '#bae6fd',
+  arid_desert: '#fde68a',
+  coastal_pacific: '#cbd5e1',
+  subtropical: '#7dd3fc',
+  alpine_boreal: '#dbeafe',
+  urban_metro: '#bfdbfe'
+};
+
+export function SceneEnvironment({ exposed, daylight, biome = 'temperate_forest' }: { exposed: boolean; daylight: number; biome?: ClimateBiome }) {
   // Re-render the environment only when the light changes noticeably (it is drawn once per key)
   const level = Math.round(daylight * 10) / 10;
-  const skyColor = exposed ? new THREE.Color('#1e293b').lerp(new THREE.Color('#bae6fd'), level) : new THREE.Color('#2a2a2e');
+  const dayTint = BIOME_DAY_SKY[biome] || '#bae6fd';
+  const skyColor = exposed
+    ? new THREE.Color('#1e293b').lerp(new THREE.Color(dayTint), level)
+    : new THREE.Color('#1f2430').lerp(new THREE.Color('#3b4252'), level * 0.45);
   return (
-    <Environment key={`${exposed}-${level}`} resolution={128} frames={1} environmentIntensity={exposed ? 0.35 + level * 0.5 : 0.55}>
+    <Environment key={`${exposed}-${level}-${biome}`} resolution={128} frames={1} environmentIntensity={exposed ? 0.35 + level * 0.5 : 0.55}>
       {/* The surroundings: a dim room (indoors) or the sky (outdoors) */}
       <mesh scale={[100, 100, 100]}>
         <sphereGeometry args={[1, 32, 16]} />
@@ -34,7 +46,7 @@ export function SceneEnvironment({ exposed, daylight }: { exposed: boolean; dayl
       {exposed ? (
         <>
           <Lightformer form="circle" intensity={0.5 + level * 3} color="#fff7e6" position={[20, 30, 10]} scale={12} onUpdate={self => self.lookAt(0, 0, 0)} />
-          <Lightformer form="rect" intensity={0.4} color="#365314" position={[0, -10, 0]} rotation-x={-Math.PI / 2} scale={[80, 80, 1]} />
+          <Lightformer form="rect" intensity={0.4} color={biome === 'arid_desert' ? '#9a7b56' : '#365314'} position={[0, -10, 0]} rotation-x={-Math.PI / 2} scale={[80, 80, 1]} />
         </>
       ) : (
         <>

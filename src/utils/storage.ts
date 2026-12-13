@@ -1,4 +1,4 @@
-import { SimulationState, Room, Tent, PlantItem, MushroomItem, EquipmentItem, OutdoorLocation, Position3D, Item } from '../types/sim';
+import { SimulationState, Room, Tent, PlantItem, MushroomItem, EquipmentItem, OutdoorLocation, Position3D, Item, HouseProperty } from '../types/sim';
 import { simulateOutsideConditions, calculateVPD } from './physics';
 import { getDefaultSpatialPosition, getDefaultItemDimensions, syncItemGeometry, syncRoomRacks } from './spatial';
 import { migrateEquipmentLinks } from './equipmentLinks';
@@ -6,11 +6,14 @@ import { createHvacRegister, migrateRoomClimateControl } from './roomThermal';
 import { ensurePersonNpcFields } from './npcWorker';
 import { ensureRoomDoorLinks } from './roomDoorways';
 import { DEFAULT_ELECTRICITY_RATE_PER_KWH } from './energy';
+import { generateHouseShell, HOUSE_STYLE_LABELS } from './houseGenerator';
 
 const STORAGE_KEY = 'sprout_spore_grow_sim_v2';
 export const BACKUP_STORAGE_KEY = 'sprout_spore_grow_sim_v2_backup';
 // Wall-clock time of this browser's last local save; compared with cloud saves' updated_at on sign-in
 const SAVED_AT_KEY = 'sprout_spore_grow_sim_v2_saved_at';
+// User ID that owns this browser's local save (null/absent when saved while logged out)
+const SAVED_USER_KEY = 'sprout_spore_grow_sim_v2_saved_user';
 
 /** When this browser last saved the sim locally (ms), or null if it never has. */
 export function getLocalSavedAt(): number | null {
@@ -20,6 +23,20 @@ export function getLocalSavedAt(): number | null {
     return Number.isFinite(at) ? at : null;
   } catch {
     return null;
+  }
+}
+
+export function getLocalSavedMeta(): { savedAt: number | null; userId: string | null } {
+  try {
+    const rawAt = localStorage.getItem(SAVED_AT_KEY);
+    const at = rawAt ? Number(rawAt) : NaN;
+    const userId = localStorage.getItem(SAVED_USER_KEY);
+    return {
+      savedAt: Number.isFinite(at) ? at : null,
+      userId: userId || null,
+    };
+  } catch {
+    return { savedAt: null, userId: null };
   }
 }
 
@@ -427,12 +444,29 @@ export function createDefaultSimulationState(): SimulationState {
   // Cooling comes from a visible ceiling register on the house's central system (no hidden HVAC)
   initialRoom.items = [...initialRoom.items, createHvacRegister(initialRoom, 'cool', 72)];
 
+  const defaultShell = generateHouseShell(DEFAULT_OUTDOOR_LOCATION.lat, DEFAULT_OUTDOOR_LOCATION.lon, 'Charlton MA US', outside);
+  const initialPropertyId = 'house-default-charlton';
+
   return {
     simTime,
     startTime: simTime,
     speed: 1, // 1x normal speed
     outside,
     outdoorLocation: DEFAULT_OUTDOOR_LOCATION,
+    properties: [
+      {
+        id: initialPropertyId,
+        name: `${DEFAULT_OUTDOOR_LOCATION.cityName} ${HOUSE_STYLE_LABELS[defaultShell.style].replace('2005 ', '')}`,
+        addressLabel: `${DEFAULT_OUTDOOR_LOCATION.cityName}, ${DEFAULT_OUTDOOR_LOCATION.state} ${DEFAULT_OUTDOOR_LOCATION.zipCode}`,
+        outdoorLocation: DEFAULT_OUTDOOR_LOCATION,
+        outside,
+        shell: defaultShell,
+        rooms: [initialRoom],
+        activeRoomId: initialRoom.id,
+        acquiredAt: simTime
+      }
+    ],
+    activePropertyId: initialPropertyId,
     rooms: [initialRoom],
     activeRoomId: initialRoom.id,
     room: initialRoom,
@@ -510,11 +544,48 @@ export function loadSimulation(): SimulationState {
       }
     }
 
-    if (!state || typeof state !== 'object') {
-      return createDefaultSimulationState();
+    const normalized = normalizeSimulationState(state);
+
+    // If successfully loaded from backup, write back to primary storage
+    if (isFromBackup) {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(normalized));
+      } catch {
+        // ignore
+      }
     }
-    
-    // Migration checks for new properties
+
+    return normalized;
+  } catch (err) {
+    console.error('Failed to parse saved simulation, checking backup before creating default:', err);
+    try {
+      const backupRaw = localStorage.getItem(BACKUP_STORAGE_KEY);
+      if (backupRaw) {
+        const backupState = JSON.parse(backupRaw);
+        if (backupState && backupState.rooms && backupState.rooms.length > 0) {
+          console.warn('Successfully recovered facility state from secondary backup!');
+          return normalizeSimulationState(backupState);
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return createDefaultSimulationState();
+  }
+}
+
+/**
+ * Normalizes and migrates a parsed SimulationState (from localStorage or Supabase cloud)
+ * without requiring a localStorage write/read round-trip.
+ */
+export function normalizeSimulationState(rawState: SimulationState): SimulationState {
+  if (!rawState || typeof rawState !== 'object') {
+    return createDefaultSimulationState();
+  }
+
+  const state: SimulationState = { ...rawState };
+
+  // Migration checks for new properties
     if (!state.outside || !state.outside.co2Ppm) {
       state.outside = {
         ...state.outside,
@@ -814,42 +885,110 @@ export function loadSimulation(): SimulationState {
       delete state.playerPosition;
     }
 
-    // If successfully loaded from backup, write back to primary storage
-    if (isFromBackup) {
-      try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-      } catch {
-        // ignore
+    // Backfill & normalize multi-house properties portfolio
+    const sanitizeRoomsList = (roomList: Room[], fallbackOutside: any): Room[] => {
+      const safe = (Array.isArray(roomList) && roomList.length > 0 ? roomList : [createDefaultSimulationState().room]).map(rm => ({
+        ...rm,
+        items: Array.isArray(rm.items) ? rm.items : [],
+        tents: Array.isArray(rm.tents) ? rm.tents : [],
+        doors: rm.doors || {}
+      }));
+      const linked = ensureRoomDoorLinks(safe);
+      return linked.map(rm => {
+        const roomItems = (rm.items || []).map((i, iIdx) => {
+          try {
+            const migrated = i.category === 'person' ? ensurePersonNpcFields(i as any) : i;
+            return syncItemGeometry({
+              ...migrated,
+              dimensions: migrated.dimensions || getDefaultItemDimensions({
+                category: migrated.category,
+                type: (migrated as any).type,
+                species: (migrated as any).species,
+                stage: (migrated as any).stage,
+                containerType: (migrated as any).containerType,
+                petType: (migrated as any).petType
+              }),
+              position: migrated.position || getDefaultSpatialPosition(migrated.category, rm.dimensions, iIdx, (migrated as any).type)
+            } as Item);
+          } catch {
+            return i;
+          }
+        });
+        const roomTents = (rm.tents || []).map((t, tIdx) => migrateTent(t, tIdx, rm.dimensions));
+        try {
+          return syncRoomRacks(migrateEquipmentLinks(migrateRoomClimateControl({ ...rm, items: roomItems, tents: roomTents })));
+        } catch {
+          return { ...rm, items: roomItems, tents: roomTents, climate: rm.climate || fallbackOutside };
+        }
+      });
+    };
+
+    const activeRooms: Room[] = Array.isArray(state.rooms) && state.rooms.length > 0 ? state.rooms : [state.room];
+    const loc = state.outdoorLocation || DEFAULT_OUTDOOR_LOCATION;
+    if (!Array.isArray(state.properties) || state.properties.length === 0) {
+      const fallbackShell = generateHouseShell(
+        loc.lat ?? DEFAULT_OUTDOOR_LOCATION.lat,
+        loc.lon ?? DEFAULT_OUTDOOR_LOCATION.lon,
+        `${loc.cityName || ''} ${loc.state || ''} ${loc.country || ''}`,
+        state.outside
+      );
+      const propId = 'house-primary';
+      const initialProps: HouseProperty[] = [{
+        id: propId,
+        name: `${loc.cityName || 'Primary'} ${HOUSE_STYLE_LABELS[fallbackShell.style].replace('2005 ', '')}`,
+        addressLabel: `${loc.cityName || 'Charlton'}${loc.state ? `, ${loc.state}` : ''}`,
+        outdoorLocation: loc,
+        outside: state.outside,
+        shell: fallbackShell,
+        rooms: activeRooms,
+        activeRoomId: state.activeRoomId || activeRooms[0].id,
+        acquiredAt: state.startTime || Date.now()
+      }];
+      state.properties = initialProps;
+      state.activePropertyId = propId;
+    } else {
+      const activePropId = state.activePropertyId || state.properties[0].id;
+      const normalizedProps: HouseProperty[] = state.properties.map(prop => {
+        const pLoc = prop.outdoorLocation || loc;
+        const pOut = prop.outside || state.outside;
+        const pShell = prop.shell || generateHouseShell(pLoc.lat, pLoc.lon, `${pLoc.cityName} ${pLoc.state || ''}`, pOut);
+        const isCurrentProp = prop.id === activePropId;
+        const pRooms: Room[] = isCurrentProp
+          ? activeRooms
+          : sanitizeRoomsList(prop.rooms, pOut);
+        const pActiveRoomId = isCurrentProp
+          ? (state.activeRoomId || activeRooms[0].id)
+          : (pRooms.some(r => r.id === prop.activeRoomId) ? prop.activeRoomId : pRooms[0].id);
+        return {
+          ...prop,
+          outdoorLocation: isCurrentProp ? loc : pLoc,
+          outside: isCurrentProp ? state.outside : pOut,
+          shell: pShell,
+          rooms: pRooms,
+          activeRoomId: pActiveRoomId
+        };
+      });
+      state.properties = normalizedProps;
+      if (!normalizedProps.some(p => p.id === state.activePropertyId)) {
+        state.activePropertyId = normalizedProps[0].id;
       }
     }
 
     return state;
-  } catch (err) {
-    console.error('Failed to parse saved simulation, checking backup before creating default:', err);
-    try {
-      const backupRaw = localStorage.getItem(BACKUP_STORAGE_KEY);
-      if (backupRaw) {
-        const backupState = JSON.parse(backupRaw);
-        if (backupState && backupState.rooms && backupState.rooms.length > 0) {
-          console.warn('Successfully recovered facility state from secondary backup!');
-          return backupState;
-        }
-      }
-    } catch {
-      // ignore
-    }
-    return createDefaultSimulationState();
-  }
 }
 
 /**
  * Saves simulation state to local storage with secondary rolling backup and quota handling
  */
-export function saveSimulation(state: SimulationState): void {
+export function saveSimulation(state: SimulationState, userId?: string | null): void {
   try {
     const serialized = JSON.stringify(state);
     localStorage.setItem(STORAGE_KEY, serialized);
     localStorage.setItem(SAVED_AT_KEY, String(Date.now()));
+    if (userId !== undefined) {
+      if (userId) localStorage.setItem(SAVED_USER_KEY, userId);
+      else localStorage.removeItem(SAVED_USER_KEY);
+    }
     // Write secondary rolling backup
     try {
       localStorage.setItem(BACKUP_STORAGE_KEY, serialized);
@@ -867,6 +1006,11 @@ export function saveSimulation(state: SimulationState): void {
         };
         const trimmedStr = JSON.stringify(trimmedState);
         localStorage.setItem(STORAGE_KEY, trimmedStr);
+        localStorage.setItem(SAVED_AT_KEY, String(Date.now()));
+        if (userId !== undefined) {
+          if (userId) localStorage.setItem(SAVED_USER_KEY, userId);
+          else localStorage.removeItem(SAVED_USER_KEY);
+        }
         console.warn('Trimmed journal history to fit within browser storage quota');
       } catch (retryErr) {
         console.error('Critical: localStorage quota fully exhausted', retryErr);

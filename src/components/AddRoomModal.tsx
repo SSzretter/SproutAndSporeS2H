@@ -19,9 +19,10 @@ import {
   Sprout,
   Flower2
 } from 'lucide-react';
-import { Room, ConstructionStandard, Dimensions, Climate, RoomEnvironmentType, GardenLayoutConfig, PlantItem, OutsideConditions } from '../types/sim';
+import { Room, ConstructionStandard, Dimensions, Climate, RoomEnvironmentType, GardenLayoutConfig, PlantItem, OutsideConditions, HouseProperty } from '../types/sim';
 import { calculateVPD } from '../utils/physics';
 import { createHvacRegister } from '../utils/roomThermal';
+import { getHouseShellMetrics, HOUSE_STYLE_LABELS } from '../utils/houseGenerator';
 
 import { WallSide } from '../types/sim';
 import { getWallDisplayName } from '../utils/roomDoorways';
@@ -34,6 +35,7 @@ interface AddRoomModalProps {
   outsideClimate?: OutsideConditions;
   sourceWall?: WallSide | null;
   sourceRoomName?: string;
+  houseProperty?: HouseProperty;
 }
 
 interface RoomPreset {
@@ -109,6 +111,34 @@ const ROOM_PRESETS: RoomPreset[] = [
     foundationType: 'attic',
     wallRValue: 25,
     airChangesPerHour: 0.45,
+    centralRegister: 'cool'
+  },
+  {
+    id: 'preset-flower-suite',
+    category: 'indoor',
+    name: 'Dedicated Flower Room',
+    desc: 'Partitioned inside the house shell with R-22 vapor-sealed framing and central cooling supply.',
+    icon: Flower2,
+    dimensions: { length: 14, width: 12, height: 8, unit: 'ft' },
+    environmentType: 'indoor',
+    constructionStandard: 'modern_tight',
+    foundationType: 'slab_on_grade',
+    wallRValue: 22,
+    airChangesPerHour: 0.28,
+    centralRegister: 'cool'
+  },
+  {
+    id: 'preset-clone-veg',
+    category: 'indoor',
+    name: 'Clone & Veg Partition',
+    desc: 'Compact interior propagation and mother-plant room partitioned inside the main house shell.',
+    icon: Sprout,
+    dimensions: { length: 10, width: 10, height: 8, unit: 'ft' },
+    environmentType: 'indoor',
+    constructionStandard: 'modern_tight',
+    foundationType: 'slab_on_grade',
+    wallRValue: 20,
+    airChangesPerHour: 0.35,
     centralRegister: 'cool'
   },
   // Outdoor Gardens & Greenhouses
@@ -196,22 +226,25 @@ export const AddRoomModal: React.FC<AddRoomModalProps> = ({
   outdoorCo2Ppm = 420,
   outsideClimate,
   sourceWall,
-  sourceRoomName
+  sourceRoomName,
+  houseProperty
 }) => {
-  const [activeCategory, setActiveCategory] = useState<'indoor' | 'outdoor'>('outdoor');
-  const [selectedPresetId, setSelectedPresetId] = useState<string>('preset-hop-yard');
-  const [roomName, setRoomName] = useState<string>('Craft Hop Yard (Trellis Array)');
-  const [length, setLength] = useState<number>(30);
-  const [width, setWidth] = useState<number>(24);
-  const [height, setHeight] = useState<number>(16);
-  const [environmentType, setEnvironmentType] = useState<RoomEnvironmentType>('outdoor_garden');
-  const [gardenConfig, setGardenConfig] = useState<GardenLayoutConfig | undefined>('hop_yard_trellis');
+  const [activeCategory, setActiveCategory] = useState<'indoor' | 'outdoor'>('indoor');
+  const [selectedPresetId, setSelectedPresetId] = useState<string>('preset-flower-suite');
+  const [roomName, setRoomName] = useState<string>('Dedicated Flower Room');
+  const [length, setLength] = useState<number>(14);
+  const [width, setWidth] = useState<number>(12);
+  const [height, setHeight] = useState<number>(8);
+  const [environmentType, setEnvironmentType] = useState<RoomEnvironmentType>('indoor');
+  const [gardenConfig, setGardenConfig] = useState<GardenLayoutConfig | undefined>(undefined);
   const [foundationType, setFoundationType] = useState<'conditioned_basement' | 'slab_on_grade' | 'second_floor' | 'attic'>('slab_on_grade');
-  const [constructionStandard, setConstructionStandard] = useState<ConstructionStandard>('older_drafty');
-  const [wallRValue, setWallRValue] = useState<number>(1);
-  const [airChangesPerHour, setAirChangesPerHour] = useState<number>(10.0);
-  const [centralRegister, setCentralRegister] = useState<'cool' | 'heat' | null>(null);
-  const [starterSetup, setStarterSetup] = useState<'empty' | 'starter_hops' | 'starter_raised_bed' | 'starter_veg'>('starter_hops');
+  const [constructionStandard, setConstructionStandard] = useState<ConstructionStandard>('modern_tight');
+  const [wallRValue, setWallRValue] = useState<number>(22);
+  const [airChangesPerHour, setAirChangesPerHour] = useState<number>(0.28);
+  const [centralRegister, setCentralRegister] = useState<'cool' | 'heat' | null>('cool');
+  const [starterSetup, setStarterSetup] = useState<'empty' | 'starter_hops' | 'starter_raised_bed' | 'starter_veg'>('empty');
+
+  const shellMetrics = houseProperty ? getHouseShellMetrics(houseProperty) : null;
 
   if (!isOpen) return null;
 
@@ -496,6 +529,24 @@ export const AddRoomModal: React.FC<AddRoomModalProps> = ({
           </button>
         </div>
 
+        {/* House Shell Space Context */}
+        {houseProperty && shellMetrics && (
+          <div className="p-3 bg-zinc-950 border border-zinc-800 rounded-xl flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2">
+              <Home className="w-4 h-4 text-emerald-400 shrink-0" />
+              <div>
+                <span className="font-semibold text-zinc-100">{houseProperty.name}</span>
+                <span className="text-zinc-400 ml-2">
+                  {HOUSE_STYLE_LABELS[houseProperty.shell.style]} · {houseProperty.shell.footprintLengthFt}′ × {houseProperty.shell.footprintWidthFt}′ shell
+                </span>
+              </div>
+            </div>
+            <div className="font-mono text-[11px] tabular-nums text-zinc-300">
+              <span className="text-emerald-400 font-semibold">{shellMetrics.remainingSqFt.toLocaleString()} sq ft</span> free inside shell ({shellMetrics.partitionedSqFt.toLocaleString()} / {shellMetrics.totalShellSqFt.toLocaleString()} sq ft used)
+            </div>
+          </div>
+        )}
+
         {/* Doorway Connection Context Banner */}
         {sourceWall && (
           <div className="p-3 bg-emerald-950/50 border border-emerald-700/60 rounded-xl flex items-center justify-between text-xs text-emerald-200">
@@ -505,7 +556,7 @@ export const AddRoomModal: React.FC<AddRoomModalProps> = ({
                 Attaching new room to the <strong className="text-emerald-300 font-semibold">{getWallDisplayName(sourceWall)}</strong> of <strong className="text-emerald-300 font-semibold">{sourceRoomName || 'Current Room'}</strong>.
               </span>
             </div>
-            <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-900/80 border border-emerald-600 text-emerald-300 whitespace-nowrap">
+            <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-900/80 border border-emerald-600 text-emerald-300 whitespace-nowrap">
               Return Door Auto-Linked
             </span>
           </div>

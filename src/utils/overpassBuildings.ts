@@ -1,0 +1,316 @@
+export interface OsmBuildingFootprint {
+  id: number;
+  polygon: [number, number][]; // [lat, lon][]
+  centerLat: number;
+  centerLon: number;
+  footprintLengthFt: number;
+  footprintWidthFt: number;
+  areaSqFt: number;
+  stories?: 1 | 2;
+  buildingType: string;
+  addressLabel?: string;
+  name?: string;
+  tags: Record<string, string>;
+}
+
+const OVERPASS_ENDPOINTS = [
+  'https://overpass-api.de/api/interpreter',
+  'https://overpass.kumi.systems/api/interpreter',
+  'https://lz4.overpass-api.de/api/interpreter'
+];
+
+// Simple in-memory cache of fetched bounding cells so panning doesn't re-query Overpass unnecessarily
+const boundsCache = new Map<string, { ts: number; buildings: OsmBuildingFootprint[] }>();
+const CACHE_TTL_MS = 5 * 60 * 1000;
+
+function roundCoord(n: number, step = 0.0025): string {
+  return (Math.round(n / step) * step).toFixed(4);
+}
+
+/** Ray-casting point-in-polygon test on [lat, lon] ring */
+export function isPointInPolygon(lat: number, lon: number, polygon: [number, number][]): boolean {
+  if (polygon.length < 3) return false;
+  let inside = false;
+  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+    const xi = polygon[i][0];
+    const yi = polygon[i][1];
+    const xj = polygon[j][0];
+    const yj = polygon[j][1];
+    const intersect =
+      yi > lon !== yj > lon &&
+      lat < ((xj - xi) * (lon - yi)) / (yj - yi + 1e-12) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+/** Approximate meters between two [lat, lon] points */
+function distanceMeters(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const meanLatRad = (((lat1 + lat2) / 2) * Math.PI) / 180;
+  const dy = (lat2 - lat1) * 110540;
+  const dx = (lon2 - lon1) * 111320 * Math.cos(meanLatRad);
+  return Math.hypot(dx, dy);
+}
+
+/** Compute polygon centroid, area (sq ft), and minimum-area oriented bounding box length/width (ft) */
+function computeFootprintGeometry(ring: [number, number][]): {
+  centerLat: number;
+  centerLon: number;
+  footprintLengthFt: number;
+  footprintWidthFt: number;
+  areaSqFt: number;
+} {
+  // Exclude closing duplicate vertex if present
+  const pts =
+    ring.length > 3 &&
+    ring[0][0] === ring[ring.length - 1][0] &&
+    ring[0][1] === ring[ring.length - 1][1]
+      ? ring.slice(0, -1)
+      : ring;
+
+  const avgLat = pts.reduce((s, p) => s + p[0], 0) / pts.length;
+  const avgLon = pts.reduce((s, p) => s + p[1], 0) / pts.length;
+  const cosLat = Math.cos((avgLat * Math.PI) / 180);
+
+  // Convert to local meters relative to average vertex
+  const localMeters = pts.map(([lat, lon]) => ({
+    x: (lon - avgLon) * 111320 * cosLat,
+    y: (lat - avgLat) * 110540
+  }));
+
+  // Shoelace area & centroid in local meters
+  let signedArea2 = 0;
+  let cx = 0;
+  let cy = 0;
+  for (let i = 0; i < localMeters.length; i++) {
+    const a = localMeters[i];
+    const b = localMeters[(i + 1) % localMeters.length];
+    const cross = a.x * b.y - b.x * a.y;
+    signedArea2 += cross;
+    cx += (a.x + b.x) * cross;
+    cy += (a.y + b.y) * cross;
+  }
+
+  let centerLat = avgLat;
+  let centerLon = avgLon;
+  const areaSqM = Math.abs(signedArea2) / 2;
+  if (Math.abs(signedArea2) > 1e-4) {
+    const mx = cx / (3 * signedArea2);
+    const my = cy / (3 * signedArea2);
+    centerLat = avgLat + my / 110540;
+    centerLon = avgLon + mx / (111320 * Math.max(0.15, cosLat));
+  }
+
+  // Oriented bounding box by sweeping 18 angles (5-degree increments over 0..90°)
+  let bestArea = Infinity;
+  let bestSpanA = 10;
+  let bestSpanB = 8;
+
+  for (let deg = 0; deg < 90; deg += 5) {
+    const rad = (deg * Math.PI) / 180;
+    const cosA = Math.cos(rad);
+    const sinA = Math.sin(rad);
+    let minU = Infinity;
+    let maxU = -Infinity;
+    let minV = Infinity;
+    let maxV = -Infinity;
+    for (const p of localMeters) {
+      const u = p.x * cosA + p.y * sinA;
+      const v = -p.x * sinA + p.y * cosA;
+      if (u < minU) minU = u;
+      if (u > maxU) maxU = u;
+      if (v < minV) minV = v;
+      if (v > maxV) maxV = v;
+    }
+    const spanU = maxU - minU;
+    const spanV = maxV - minV;
+    const boxArea = spanU * spanV;
+    if (boxArea < bestArea && spanU > 0.5 && spanV > 0.5) {
+      bestArea = boxArea;
+      bestSpanA = Math.max(spanU, spanV);
+      bestSpanB = Math.min(spanU, spanV);
+    }
+  }
+
+  const M_TO_FT = 3.28084;
+  // Snap cleanly to 2-ft increments within practical sim shell bounds
+  const rawLenFt = Math.round((bestSpanA * M_TO_FT) / 2) * 2;
+  const rawWidFt = Math.round((bestSpanB * M_TO_FT) / 2) * 2;
+
+  return {
+    centerLat,
+    centerLon,
+    footprintLengthFt: Math.max(16, Math.min(96, rawLenFt || 38)),
+    footprintWidthFt: Math.max(14, Math.min(84, rawWidFt || 28)),
+    areaSqFt: Math.max(120, Math.round(areaSqM * M_TO_FT * M_TO_FT))
+  };
+}
+
+function parseBuildingWay(el: any): OsmBuildingFootprint | null {
+  if (!el || el.type !== 'way' || !Array.isArray(el.geometry) || el.geometry.length < 3) {
+    return null;
+  }
+  const polygon: [number, number][] = el.geometry
+    .filter((pt: any) => typeof pt?.lat === 'number' && typeof pt?.lon === 'number')
+    .map((pt: any) => [pt.lat, pt.lon] as [number, number]);
+
+  if (polygon.length < 3) return null;
+
+  const tags: Record<string, string> = el.tags || {};
+  const geom = computeFootprintGeometry(polygon);
+
+  // Parse story count from OSM tags if present
+  const levelsNum = parseFloat(tags['building:levels'] || '');
+  const stories: 1 | 2 | undefined = Number.isFinite(levelsNum)
+    ? levelsNum >= 2
+      ? 2
+      : 1
+    : undefined;
+
+  const houseStreet = [tags['addr:housenumber'], tags['addr:street']].filter(Boolean).join(' ');
+  const cityState = [tags['addr:city'], tags['addr:state'], tags['addr:postcode']].filter(Boolean).join(', ');
+  const addressLabel = [houseStreet, cityState].filter(Boolean).join(', ') || undefined;
+
+  return {
+    id: el.id,
+    polygon,
+    centerLat: geom.centerLat,
+    centerLon: geom.centerLon,
+    footprintLengthFt: geom.footprintLengthFt,
+    footprintWidthFt: geom.footprintWidthFt,
+    areaSqFt: geom.areaSqFt,
+    stories,
+    buildingType: tags.building || 'yes',
+    addressLabel,
+    name: tags.name || undefined,
+    tags
+  };
+}
+
+async function runOverpassQuery(query: string, signal?: AbortSignal): Promise<any[] | null> {
+  for (const endpoint of OVERPASS_ENDPOINTS) {
+    try {
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8'
+        },
+        body: `data=${encodeURIComponent(query)}`,
+        signal
+      });
+      if (!res.ok) continue;
+      const json = await res.json();
+      if (Array.isArray(json?.elements)) {
+        return json.elements;
+      }
+    } catch (err: any) {
+      if (err?.name === 'AbortError') return null;
+      // Try next public Overpass mirror
+    }
+  }
+  return null;
+}
+
+/**
+ * Fetches OSM building footprints within the given map bounding box (designed for zoom >= 16).
+ */
+export async function fetchBuildingsInBounds(
+  south: number,
+  west: number,
+  north: number,
+  east: number,
+  signal?: AbortSignal
+): Promise<OsmBuildingFootprint[]> {
+  // Guard against overly huge bounding boxes
+  const latSpan = Math.abs(north - south);
+  const lonSpan = Math.abs(east - west);
+  if (latSpan > 0.035 || lonSpan > 0.045) {
+    return [];
+  }
+
+  const cacheKey = `${roundCoord(south)}:${roundCoord(west)}:${roundCoord(north)}:${roundCoord(east)}`;
+  const cached = boundsCache.get(cacheKey);
+  if (cached && Date.now() - cached.ts < CACHE_TTL_MS) {
+    return cached.buildings;
+  }
+
+  const query = `[out:json][timeout:10];way["building"](${south.toFixed(5)},${west.toFixed(5)},${north.toFixed(5)},${east.toFixed(5)});out body geom 450;`;
+  const elements = await runOverpassQuery(query, signal);
+  if (!elements) return [];
+
+  const buildings: OsmBuildingFootprint[] = [];
+  for (const el of elements) {
+    const parsed = parseBuildingWay(el);
+    if (parsed) buildings.push(parsed);
+  }
+
+  // Bound cache size
+  if (boundsCache.size > 40) {
+    const firstKey = boundsCache.keys().next().value;
+    if (firstKey) boundsCache.delete(firstKey);
+  }
+  boundsCache.set(cacheKey, { ts: Date.now(), buildings });
+  return buildings;
+}
+
+/**
+ * Finds the exact OSM building containing (or immediately touching) a clicked [lat, lon] point.
+ * Checks already-loaded buildings first for instant click response, then falls back to a tight 24m Overpass lookup.
+ */
+export async function findBuildingAtPoint(
+  lat: number,
+  lon: number,
+  preloadedBuildings: OsmBuildingFootprint[] = [],
+  signal?: AbortSignal
+): Promise<OsmBuildingFootprint | null> {
+  // 1. Instant local polygon check
+  const directLocal = preloadedBuildings.find(b => isPointInPolygon(lat, lon, b.polygon));
+  if (directLocal) return directLocal;
+
+  // Check if user clicked just on the edge/eaves (within 10m of polygon center/vertices)
+  let nearestLocal: OsmBuildingFootprint | null = null;
+  let nearestLocalDist = 11;
+  for (const b of preloadedBuildings) {
+    const dCenter = distanceMeters(lat, lon, b.centerLat, b.centerLon);
+    if (dCenter < nearestLocalDist) {
+      nearestLocalDist = dCenter;
+      nearestLocal = b;
+    } else {
+      for (const pt of b.polygon) {
+        const dVert = distanceMeters(lat, lon, pt[0], pt[1]);
+        if (dVert < 6 && dVert < nearestLocalDist) {
+          nearestLocalDist = dVert;
+          nearestLocal = b;
+        }
+      }
+    }
+  }
+  if (nearestLocal) return nearestLocal;
+
+  // 2. Targeted Overpass query around clicked point (24m radius)
+  const query = `[out:json][timeout:8];way["building"](around:24,${lat.toFixed(6)},${lon.toFixed(6)});out body geom 12;`;
+  const elements = await runOverpassQuery(query, signal);
+  if (!elements || elements.length === 0) return null;
+
+  const candidates = elements
+    .map(parseBuildingWay)
+    .filter((b): b is OsmBuildingFootprint => b !== null);
+
+  if (candidates.length === 0) return null;
+
+  // Prefer polygon that strictly contains the clicked point
+  const containing = candidates.find(b => isPointInPolygon(lat, lon, b.polygon));
+  if (containing) return containing;
+
+  // Otherwise pick the closest building within 22m
+  let best: OsmBuildingFootprint | null = null;
+  let bestDist = 22;
+  for (const b of candidates) {
+    const d = distanceMeters(lat, lon, b.centerLat, b.centerLon);
+    if (d < bestDist) {
+      bestDist = d;
+      best = b;
+    }
+  }
+  return best;
+}

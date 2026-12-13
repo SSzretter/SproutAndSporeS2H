@@ -15,6 +15,7 @@ import {
 import { GameScene, HoverTarget, FloatingText, Doorway, PlayerState } from '../game3d/GameScene';
 import { WallSide, PlayerPosition } from '../../types/sim';
 import { OUTSIDE_DOOR_ID, resolveRoomDoorways, getDoorSpawnPoint, getOppositeWall, getWallDisplayName, resolveOutsideDestination, getOutsideDoorSide } from '../../utils/roomDoorways';
+import { getActiveProperty } from '../../utils/houseGenerator';
 import { itemWorldPosition, tentWorldOrigin, Vec3 } from '../game3d/coords';
 import { soundEffects } from './AudioEffects';
 import { TentInspectorModal } from './TentInspectorModal';
@@ -50,7 +51,9 @@ import {
   Box,
   Home,
   Sliders,
-  Gauge
+  Gauge,
+  Cloud,
+  Globe
 } from 'lucide-react';
 
 // Cultivator speeds at 60 ticks per second: an easy walk (~4.3 ft/s), or a jog (~6.6 ft/s) while Shift is held
@@ -74,6 +77,9 @@ interface GameWorldProps {
   onOpenAddItem: (tentId?: string, rackId?: string) => void;
   onOpenAddRoom: (sourceWall?: WallSide) => void;
   onOpenHarvestModal: () => void;
+  onOpenCloudSimulations?: () => void;
+  onOpenWorldMap?: () => void;
+  onSelectProperty?: (propertyId: string) => void;
   onSwitchToDashboard: () => void;
   onUpdateRoom?: (room: Room) => void;
   onUpdateTent?: (tent: Tent) => void;
@@ -95,6 +101,9 @@ export const GameWorld: React.FC<GameWorldProps> = ({
   onOpenAddItem,
   onOpenAddRoom,
   onOpenHarvestModal,
+  onOpenCloudSimulations,
+  onOpenWorldMap,
+  onSelectProperty,
   onSwitchToDashboard,
   onUpdateRoom,
   onUpdateTent,
@@ -380,9 +389,28 @@ export const GameWorld: React.FC<GameWorldProps> = ({
     setFloatingTexts(prev => [...prev, { id, text, x, y, color, createdAt: Date.now() }]);
   };
 
-  // Active room reference
+  // Active room & property references
   const currentRoom = (state.rooms && state.rooms.find(r => r.id === (state.activeRoomId || state.room.id))) || state.room;
   const allRooms = state.rooms && state.rooms.length > 0 ? state.rooms : [state.room];
+  const activeProperty = getActiveProperty(state);
+  const ownedProperties = state.properties || [];
+
+  // If the active room changed outside door travel (e.g. switching owned houses on the World Map),
+  // move the cultivator neatly inside the new room.
+  useEffect(() => {
+    if (playerRoomIdRef.current !== currentRoom.id) {
+      const spawn = getSpawnPoint(currentRoom);
+      playerRef.current.x = spawn.x;
+      playerRef.current.y = spawn.y;
+      playerRef.current.targetX = spawn.x;
+      playerRef.current.targetY = spawn.y;
+      playerRef.current.facing = spawn.facing;
+      playerRef.current.isMoving = false;
+      playerRoomIdRef.current = currentRoom.id;
+      setSelection(null);
+      setHoverTarget(null);
+    }
+  }, [currentRoom]);
 
   // Immediate notification when a new item is added to any tent or room
   const prevItemsTotalRef = useRef<number>(-1);
@@ -1260,6 +1288,25 @@ export const GameWorld: React.FC<GameWorldProps> = ({
 
           <div className="h-5 w-px bg-zinc-800" />
 
+          {/* Property Switcher (when owning multiple houses) + World Map */}
+          {ownedProperties.length > 1 && onSelectProperty && (
+            <div className="flex items-center gap-1.5 bg-zinc-950 px-2.5 py-1 rounded-lg border border-sky-900/60">
+              <Globe className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+              <select
+                value={activeProperty?.id || ''}
+                onChange={(e) => onSelectProperty(e.target.value)}
+                className="bg-transparent text-xs font-semibold text-sky-200 outline-none cursor-pointer max-w-[140px]"
+                title="Switch Owned House"
+              >
+                {ownedProperties.map(prop => (
+                  <option key={prop.id} value={prop.id} className="bg-zinc-900 text-zinc-200">
+                    {prop.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
           {/* Current Room Selector */}
           <div className="flex items-center gap-2 bg-zinc-950 px-3 py-1 rounded-lg border border-zinc-800">
             <span className="text-emerald-400 text-xs">🏠</span>
@@ -1275,6 +1322,21 @@ export const GameWorld: React.FC<GameWorldProps> = ({
               ))}
             </select>
           </div>
+
+          {onOpenWorldMap && (
+            <button
+              type="button"
+              onClick={() => {
+                soundEffects.playClick();
+                onOpenWorldMap();
+              }}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-zinc-950 hover:bg-zinc-800 border border-sky-900/70 text-sky-300 text-xs font-semibold whitespace-nowrap transition-colors"
+              title="Open World Property Map to buy or travel between houses"
+            >
+              <Globe className="w-3.5 h-3.5 text-sky-400" />
+              <span className="hidden md:inline">World Map</span>
+            </button>
+          )}
 
           {/* Climate Metrics Quick Bar (the room you're in) */}
           <div className="hidden lg:flex items-center gap-2 text-xs font-mono">
@@ -1369,6 +1431,21 @@ export const GameWorld: React.FC<GameWorldProps> = ({
             {isMuted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
           </button>
 
+          {/* Cloud Saves Button */}
+          {onOpenCloudSimulations && (
+            <button
+              onClick={() => {
+                soundEffects.playClick();
+                onOpenCloudSimulations();
+              }}
+              className="px-2.5 py-1.5 rounded-lg bg-zinc-950 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 hover:text-emerald-300 text-xs font-medium flex items-center gap-1.5 transition-colors"
+              title="Open Cloud Saves"
+            >
+              <Cloud className="w-3.5 h-3.5 text-emerald-400" />
+              <span className="hidden md:inline">Cloud Saves</span>
+            </button>
+          )}
+
           {/* Player Harvest Inventory Button (Replaces Vault Button) */}
           <button
             onClick={() => {
@@ -1402,6 +1479,8 @@ export const GameWorld: React.FC<GameWorldProps> = ({
       >
         <GameScene
           room={currentRoom}
+          houseShell={activeProperty?.shell}
+          outside={state.outside}
           simTime={state.simTime}
           doorways={getRoomDoorways()}
           hoveredId={hoveredId}
@@ -1463,7 +1542,7 @@ export const GameWorld: React.FC<GameWorldProps> = ({
                 className="w-full font-bold text-zinc-200 flex items-center gap-1.5 mb-1"
                 title={controlsPinned ? 'Unpin (collapse when the mouse leaves) [H]' : 'Pin open [H]'}
               >
-                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                <span className="w-2 h-2 rounded-full bg-emerald-400" />
                 <span>Cultivator Controls</span>
                 <span className="ml-auto pl-3 text-[10px] font-mono text-zinc-500">{controlsPinned ? 'pinned · H' : 'click to pin · H'}</span>
               </button>

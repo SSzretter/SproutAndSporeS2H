@@ -12,9 +12,10 @@ import {
   JournalCategory,
   OutdoorLocation,
   OutsideConditions,
-  Dimensions
+  Dimensions,
+  HouseProperty
 } from './types/sim';
-import { loadSimulation, saveSimulation, resetSimulation, importSimulationJson, getLocalSavedAt } from './utils/storage';
+import { loadSimulation, saveSimulation, resetSimulation, importSimulationJson, getLocalSavedMeta, normalizeSimulationState } from './utils/storage';
 import { simulateEnvironmentTick } from './utils/physics';
 import { simulateNpcRoomTick } from './utils/npcWorker';
 import { syncItemGeometry, placeItemInFreeSpace, syncRoomRacks, placeNewRoomContents, clampItemPosition } from './utils/spatial';
@@ -22,6 +23,7 @@ import { isGrowRack } from './utils/growRacks';
 import { migrateEquipmentLinks } from './utils/equipmentLinks';
 import { getPlantStageStartSize } from './utils/plantLifecycle';
 import { getCachedHourlyWeather, getOutdoorConditionsForSimTime, CachedWeatherPackage } from './utils/weatherService';
+import { generateHouseForLocation, getActiveProperty, syncActivePropertyOnState, switchActiveProperty } from './utils/houseGenerator';
 import { HeaderClock } from './components/HeaderClock';
 import { ClimateDashboard } from './components/ClimateDashboard';
 import { InteractiveFloorplan } from './components/InteractiveFloorplan';
@@ -29,13 +31,13 @@ import { ItemInspector } from './components/ItemInspector';
 import { AddItemModal } from './components/AddItemModal';
 import { HarvestLogModal } from './components/HarvestLogModal';
 import { GrowJournal } from './components/GrowJournal';
-import { LocationModal } from './components/LocationModal';
+import { WorldMapModal } from './components/WorldMapModal';
 import { AddRoomModal } from './components/AddRoomModal';
 import { broadcastSimulationState, subscribeToSimulationSync } from './utils/syncChannel';
 import { WallSide } from './types/sim';
 import { connectRooms, findFirstFreeWall, getWallDisplayName } from './utils/roomDoorways';
 import { User } from '@supabase/supabase-js';
-import { getCurrentUser, subscribeToAuthState, setSessionFromUrlOrHash, autoSaveSimulation, getLatestUserSimulation, setActiveCloudSaveId } from './services/cloudSimService';
+import { getCurrentUser, subscribeToAuthState, setSessionFromUrlOrHash, autoSaveSimulation, getLatestUserSimulation, listUserSimulations, loadUserSimulation, setActiveCloudSaveId } from './services/cloudSimService';
 import { supabase } from './lib/supabase';
 import { CloudAuthModal } from './components/cloud/CloudAuthModal';
 import { CloudSimulationsModal } from './components/cloud/CloudSimulationsModal';
@@ -48,6 +50,10 @@ const GameWorld = lazy(() => import('./components/game/GameWorld').then(m => ({ 
 export default function App() {
   const [state, setState] = useState<SimulationState>(() => loadSimulation());
   const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const currentUserRef = useRef<User | null>(null);
+  currentUserRef.current = currentUser;
+  const [cloudResumeDoneForUser, setCloudResumeDoneForUser] = useState<string | null>(null);
+  const lastSyncedCloudJsonRef = useRef<string | null>(null);
   const [isAuthChecking, setIsAuthChecking] = useState<boolean>(true);
   const [authInitialError, setAuthInitialError] = useState<string | null>(null);
   const [isCloudAuthModalOpen, setIsCloudAuthModalOpen] = useState(false);
@@ -99,16 +105,16 @@ export default function App() {
   // Cached hourly weather dataset ref (to avoid repeated network requests during ticks)
   const weatherPackageRef = useRef<CachedWeatherPackage | null>(null);
 
-  // Initial load of cached hourly weather for current location
+  // Initial load of cached hourly weather for current property/location
   useEffect(() => {
     let isMounted = true;
     const loc = state.outdoorLocation;
-    getCachedHourlyWeather(loc.lat, loc.lon, state.simTime).then(pkg => {
+    getCachedHourlyWeather(loc.lat, loc.lon, stateRef.current.simTime).then(pkg => {
       if (isMounted) {
         weatherPackageRef.current = pkg;
-        // Align current outside conditions with cached hourly dataset
-        const currentOutside = getOutdoorConditionsForSimTime(pkg, state.simTime);
-        setState(prev => ({
+        const customCo2 = loc.customCo2Ppm ?? stateRef.current.outside?.co2Ppm;
+        const currentOutside = getOutdoorConditionsForSimTime(pkg, stateRef.current.simTime, customCo2);
+        setState(prev => syncActivePropertyOnState({
           ...prev,
           outside: currentOutside
         }));
@@ -118,7 +124,7 @@ export default function App() {
     return () => {
       isMounted = false;
     };
-  }, [state.outdoorLocation.zipCode]);
+  }, [state.activePropertyId, state.outdoorLocation.lat, state.outdoorLocation.lon]);
 
   // Supabase Auth listener, URL error handler, and session manager
   useEffect(() => {
@@ -277,20 +283,19 @@ export default function App() {
 
   // Auto-save debounced / on-change to browser localStorage
   useEffect(() => {
-    saveSimulation(state);
+    saveSimulation(state, currentUser?.id ?? null);
     setLastSavedAt(Date.now());
-  }, [state.room, state.rooms, state.activeRoomId, state.outside, state.outdoorLocation, state.tempUnit, state.electricityRatePerKWh, state.harvests, state.playerPosition]);
+  }, [currentUser?.id, state.room, state.rooms, state.activeRoomId, state.properties, state.activePropertyId, state.outside, state.outdoorLocation, state.tempUnit, state.electricityRatePerKWh, state.harvests, state.playerPosition]);
 
-  // Periodic cloud auto-save to the active Supabase save (skipped when nothing changed)
+  // Periodic cloud auto-save to the active Supabase save (only after cloud resume finishes)
   useEffect(() => {
-    if (!currentUser) return;
-    let lastSavedJson: string | null = null;
+    if (!currentUser || cloudResumeDoneForUser !== currentUser.id) return;
     let stopped = false;
 
     const runAutoSave = async () => {
       if (stopped || !stateRef.current) return;
       const json = JSON.stringify(stateRef.current);
-      if (json === lastSavedJson) return;
+      if (json === lastSyncedCloudJsonRef.current) return;
       const result = await autoSaveSimulation(stateRef.current);
       if (result.error) {
         if (result.isTableMissing) {
@@ -301,7 +306,7 @@ export default function App() {
         }
         return;
       }
-      lastSavedJson = json;
+      lastSyncedCloudJsonRef.current = json;
     };
 
     const interval = setInterval(runAutoSave, CLOUD_AUTOSAVE_INTERVAL_MS);
@@ -315,20 +320,20 @@ export default function App() {
       clearInterval(interval);
       document.removeEventListener('visibilitychange', handleHidden);
     };
-  }, [currentUser?.id]);
+  }, [currentUser?.id, cloudResumeDoneForUser]);
 
   // Ensure simulation state is immediately saved to localStorage on tab close, reload, or page hide
   useEffect(() => {
     const handleFlush = () => {
       if (stateRef.current) {
-        saveSimulation(stateRef.current);
+        saveSimulation(stateRef.current, currentUserRef.current?.id ?? null);
       }
     };
     window.addEventListener('beforeunload', handleFlush);
     window.addEventListener('pagehide', handleFlush);
     const handleVisibility = () => {
       if (document.visibilityState === 'hidden' && stateRef.current) {
-        saveSimulation(stateRef.current);
+        saveSimulation(stateRef.current, currentUserRef.current?.id ?? null);
       }
     };
     document.addEventListener('visibilitychange', handleVisibility);
@@ -416,14 +421,14 @@ export default function App() {
         updatedJournal = [...updatedJournal, ...newEntries];
       }
 
-      const nextState: SimulationState = {
+      const nextState = syncActivePropertyOnState({
         ...cur,
         simTime: newSimTime,
         outside: newOutside,
         rooms: updatedRooms,
         room: updatedActiveRoom,
         journal: updatedJournal
-      };
+      });
 
       setState(nextState);
       broadcastSimulationState(nextState);
@@ -483,7 +488,7 @@ export default function App() {
       });
       const updatedActiveRoom = updatedRooms.find(r => r.id === (prev.activeRoomId || prev.room.id)) || updatedRooms[0];
 
-      const nextState: SimulationState = {
+      const nextState = syncActivePropertyOnState({
         ...prev,
         simTime: newSimTime,
         outside: newOutside,
@@ -501,21 +506,20 @@ export default function App() {
           },
           ...skipEvents
         ]
-      };
+      });
       broadcastSimulationState(nextState);
       return nextState;
     });
   }, []);
 
-  // Update outdoor location via ZIP Code
+  // Update current house outdoor location from World Map
   const handleUpdateOutdoorLocation = useCallback(async (newLocation: OutdoorLocation) => {
-    // 1. Fetch fresh package (with caching matching simulated month)
     const pkg = await getCachedHourlyWeather(newLocation.lat, newLocation.lon, stateRef.current.simTime, true);
     weatherPackageRef.current = pkg;
 
     setState(prev => {
-      const currentOutside = getOutdoorConditionsForSimTime(pkg, prev.simTime);
-      return {
+      const currentOutside = getOutdoorConditionsForSimTime(pkg, prev.simTime, newLocation.customCo2Ppm ?? prev.outside?.co2Ppm);
+      const next = syncActivePropertyOnState({
         ...prev,
         outdoorLocation: newLocation,
         outside: currentOutside,
@@ -526,10 +530,121 @@ export default function App() {
             time: prev.simTime,
             type: 'info',
             title: 'Outdoor Location Updated',
-            message: `Bound facility atmospheric envelope to ZIP ${newLocation.zipCode} (${newLocation.cityName}, ${newLocation.state}). Loaded authentic seasonal weather.`
+            message: `Bound current house weather to ${newLocation.cityName}${newLocation.state ? `, ${newLocation.state}` : ''} (${newLocation.lat.toFixed(2)}, ${newLocation.lon.toFixed(2)}).`
+          }
+        ]
+      });
+      broadcastSimulationState(next);
+      return next;
+    });
+  }, []);
+
+  // Switch active owned property
+  const handleSelectProperty = useCallback(async (propertyId: string) => {
+    let targetLoc: OutdoorLocation | null = null;
+    setState(prev => {
+      const switched = switchActiveProperty(prev, propertyId);
+      const prop = getActiveProperty(switched);
+      targetLoc = switched.outdoorLocation;
+      const next: SimulationState = {
+        ...switched,
+        journal: [
+          ...switched.journal,
+          {
+            id: `j-${Date.now()}`,
+            time: switched.simTime,
+            type: 'action',
+            category: 'general',
+            title: `Entered House: ${prop?.name || 'Property'}`,
+            message: `Traveled to ${switched.outdoorLocation.cityName}${switched.outdoorLocation.state ? `, ${switched.outdoorLocation.state}` : ''} (${switched.rooms?.length || 1} rooms).`
           }
         ]
       };
+      broadcastSimulationState(next);
+      return next;
+    });
+    if (targetLoc) {
+      const loc = targetLoc as OutdoorLocation;
+      const pkg = await getCachedHourlyWeather(loc.lat, loc.lon, stateRef.current.simTime, false);
+      weatherPackageRef.current = pkg;
+    }
+  }, []);
+
+  // Buy & auto-generate a new house + biome yard on the World Map (free claim)
+  const handleAcquireProperty = useCallback(async (params: {
+    location: OutdoorLocation;
+    outside: OutsideConditions;
+    customName?: string;
+    addressLabel?: string;
+    buildingOverride?: { footprintLengthFt?: number; footprintWidthFt?: number; stories?: 1 | 2 };
+  }) => {
+    const pkg = await getCachedHourlyWeather(params.location.lat, params.location.lon, stateRef.current.simTime, false);
+    weatherPackageRef.current = pkg;
+    const syncedOutside = getOutdoorConditionsForSimTime(pkg, stateRef.current.simTime, params.location.customCo2Ppm ?? params.outside.co2Ppm);
+    const newProperty = generateHouseForLocation({
+      ...params,
+      outside: syncedOutside,
+      simTime: stateRef.current.simTime
+    });
+
+    setState(prev => {
+      const synced = syncActivePropertyOnState(prev);
+      const existingProps = synced.properties || [];
+      const withNew: SimulationState = {
+        ...synced,
+        properties: [...existingProps, newProperty]
+      };
+      const entered = switchActiveProperty(withNew, newProperty.id);
+      const next: SimulationState = {
+        ...entered,
+        journal: [
+          ...entered.journal,
+          {
+            id: `j-${Date.now()}`,
+            time: entered.simTime,
+            type: 'success',
+            category: 'general',
+            title: `Acquired House: ${newProperty.name}`,
+            message: `Generated ${newProperty.shell.footprintLengthFt}′×${newProperty.shell.footprintWidthFt}′ ${newProperty.shell.style} shell and outdoor grounds in ${newProperty.outdoorLocation.cityName}.`
+          }
+        ]
+      };
+      broadcastSimulationState(next);
+      return next;
+    });
+    setCloudToast({ message: `Claimed "${newProperty.name}" with auto-generated house shell & yard!`, type: 'success' });
+    setTimeout(() => setCloudToast(null), 4500);
+  }, []);
+
+  // Sell / remove an extra property
+  const handleDeleteProperty = useCallback((propertyId: string) => {
+    setState(prev => {
+      const synced = syncActivePropertyOnState(prev);
+      const props = synced.properties || [];
+      if (props.length <= 1) return prev;
+      const target = props.find(p => p.id === propertyId);
+      const remaining = props.filter(p => p.id !== propertyId);
+      const nextActiveProp = synced.activePropertyId === propertyId
+        ? remaining[0]
+        : (remaining.find(p => p.id === synced.activePropertyId) || remaining[0]);
+
+      const switched = switchActiveProperty({ ...synced, properties: remaining }, nextActiveProp.id);
+      const next: SimulationState = {
+        ...switched,
+        journal: [
+          ...switched.journal,
+          {
+            id: `j-${Date.now()}`,
+            time: switched.simTime,
+            type: 'warning',
+            category: 'general',
+            title: 'Property Sold',
+            message: `Released "${target?.name || propertyId}" from portfolio.`
+          }
+        ]
+      };
+      broadcastSimulationState(next);
+      return next;
     });
   }, []);
 
@@ -572,10 +687,12 @@ export default function App() {
   }, []);
 
   // Load Cloud Simulation from Supabase
-  const handleLoadCloudSimulation = useCallback((loadedState: SimulationState, saveName: string) => {
+  const handleLoadCloudSimulation = useCallback((loadedState: SimulationState, saveName: string, userIdOverride?: string | null) => {
     try {
-      saveSimulation(loadedState);
-      const loaded = loadSimulation();
+      const loaded = normalizeSimulationState(loadedState);
+      const ownerId = userIdOverride !== undefined ? userIdOverride : (currentUserRef.current?.id ?? null);
+      saveSimulation(loaded, ownerId);
+      lastSyncedCloudJsonRef.current = JSON.stringify(loaded);
       setState(loaded);
       broadcastSimulationState(loaded);
       if (loaded.outdoorLocation) {
@@ -583,7 +700,11 @@ export default function App() {
           weatherPackageRef.current = pkg;
         });
       }
-      setCloudToast({ message: `Loaded "${saveName}" from Supabase Cloud!`, type: 'success' });
+      const roomCount = loaded.rooms?.length || 1;
+      setCloudToast({
+        message: `Loaded "${saveName}" (${roomCount} ${roomCount === 1 ? 'room' : 'rooms'}) from Supabase Cloud!`,
+        type: 'success'
+      });
       setTimeout(() => setCloudToast(null), 4000);
     } catch (err: any) {
       setCloudToast({ message: `Failed to load simulation: ${err.message}`, type: 'warning' });
@@ -591,21 +712,81 @@ export default function App() {
     }
   }, []);
 
-  // On sign-in, resume the user's most recently updated cloud save when it is newer than this
-  // browser's own save, so localhost, GitHub Pages and AI Studio all continue the same facility.
-  // The local save time is read before this session's first autosave overwrites it.
-  const localSavedAtOnLoadRef = useRef(getLocalSavedAt());
+  // On sign-in, resume the user's most recently updated cloud save unless THIS same user
+  // already has a newer local save in this browser. Unauthenticated default saves never block cloud resume.
+  const localMetaOnLoadRef = useRef(getLocalSavedMeta());
   const cloudResumeCheckedForRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!currentUser || cloudResumeCheckedForRef.current === currentUser.id) return;
+    if (!currentUser) {
+      setCloudResumeDoneForUser(null);
+      return;
+    }
+    if (cloudResumeCheckedForRef.current === currentUser.id) return;
     cloudResumeCheckedForRef.current = currentUser.id;
+    const uid = currentUser.id;
+
     (async () => {
-      const latest = await getLatestUserSimulation();
-      if (!latest.data) return;
-      const localAt = localSavedAtOnLoadRef.current;
-      if (localAt !== null && localAt >= Date.parse(latest.data.updated_at)) return;
-      setActiveCloudSaveId(currentUser.id, latest.data.id);
-      handleLoadCloudSimulation(latest.data.data, latest.data.name);
+      try {
+        const latest = await getLatestUserSimulation();
+        if (latest.error) {
+          setCloudToast({ message: `Cloud sync notice: ${latest.error}`, type: 'warning' });
+          setTimeout(() => setCloudToast(null), 5000);
+          return;
+        }
+        if (!latest.data) return;
+
+        let targetRecord = latest.data;
+        const isSeedAutosave =
+          targetRecord.name === 'Autosave' &&
+          (targetRecord.room_count ?? 1) <= 1 &&
+          (targetRecord.data?.rooms?.length ?? 1) <= 1 &&
+          (targetRecord.data?.journal?.length ?? 0) <= 3;
+
+        let allSummaries: Awaited<ReturnType<typeof listUserSimulations>> | null = null;
+        if (isSeedAutosave || (targetRecord.room_count ?? 1) <= 1) {
+          allSummaries = await listUserSimulations();
+        }
+
+        // If an accidental 1-room default "Autosave" shadowed a real multi-room facility, rescue onto the multi-room save
+        if (isSeedAutosave && allSummaries?.data) {
+          const richerSave = allSummaries.data.find(s => (s.room_count ?? 1) > 1);
+          if (richerSave) {
+            const loadedRicher = await loadUserSimulation(richerSave.id);
+            if (loadedRicher.data) {
+              targetRecord = loadedRicher.data;
+            }
+          }
+        }
+
+        const localMeta = localMetaOnLoadRef.current;
+        const localIsNewerSameUser =
+          localMeta.userId === uid &&
+          localMeta.savedAt !== null &&
+          localMeta.savedAt >= Date.parse(targetRecord.updated_at);
+
+        if (localIsNewerSameUser) {
+          setActiveCloudSaveId(uid, targetRecord.id);
+          return;
+        }
+
+        setActiveCloudSaveId(uid, targetRecord.id);
+        handleLoadCloudSimulation(targetRecord.data, targetRecord.name, uid);
+
+        if ((targetRecord.room_count ?? 1) <= 1 && allSummaries?.data) {
+          const otherMulti = allSummaries.data.find(s => s.id !== targetRecord.id && (s.room_count ?? 1) > 1);
+          if (otherMulti) {
+            setTimeout(() => {
+              setCloudToast({
+                message: `Loaded "${targetRecord.name}" (1 room). You also have "${otherMulti.name}" (${otherMulti.room_count} rooms) in Cloud Saves.`,
+                type: 'info'
+              });
+              setTimeout(() => setCloudToast(null), 6000);
+            }, 4200);
+          }
+        }
+      } finally {
+        setCloudResumeDoneForUser(uid);
+      }
     })();
   }, [currentUser?.id, handleLoadCloudSimulation]);
 
@@ -649,11 +830,11 @@ export default function App() {
       const currentRooms = prev.rooms && prev.rooms.length > 0 ? prev.rooms : [prev.room];
       const updatedRooms = currentRooms.map(r => r.id === updatedRoom.id ? updatedRoom : r);
       const updatedActiveRoom = updatedRooms.find(r => r.id === activeRId) || updatedRoom;
-      const nextState: SimulationState = {
+      const nextState = syncActivePropertyOnState({
         ...prev,
         room: updatedActiveRoom,
         rooms: updatedRooms
-      };
+      });
       broadcastSimulationState(nextState);
       return nextState;
     });
@@ -672,11 +853,11 @@ export default function App() {
         };
       });
       const updatedActiveRoom = updatedRooms.find(r => r.id === activeRId) || updatedRooms[0];
-      const nextState: SimulationState = {
+      const nextState = syncActivePropertyOnState({
         ...prev,
         room: updatedActiveRoom,
         rooms: updatedRooms
-      };
+      });
       broadcastSimulationState(nextState);
       return nextState;
     });
@@ -732,11 +913,11 @@ export default function App() {
 
       const updatedActiveRoom = updatedRooms.find(r => r.id === activeRId) || updatedRooms[0];
 
-      const nextState: SimulationState = {
+      const nextState = syncActivePropertyOnState({
         ...prev,
         room: updatedActiveRoom,
         rooms: updatedRooms
-      };
+      });
       broadcastSimulationState(nextState);
       return nextState;
     });
@@ -786,14 +967,14 @@ export default function App() {
 
       const updatedActiveRoom = updatedRooms.find(r => r.id === activeRId) || updatedRooms[0];
 
-      const nextState: SimulationState = {
+      const nextState = syncActivePropertyOnState({
         ...prev,
         room: updatedActiveRoom,
         rooms: updatedRooms,
         selectedType: parentTentId ? 'tent' : 'room',
         selectedId: parentTentId || updatedActiveRoom.id,
         selectedParentTentId: null
-      };
+      });
       broadcastSimulationState(nextState);
       return nextState;
     });
@@ -815,7 +996,7 @@ export default function App() {
         return migrateEquipmentLinks(next); // drop links to the removed items
       });
       const updatedActiveRoom = updatedRooms.find(r => r.id === activeRId) || updatedRooms[0];
-      const nextState: SimulationState = { ...prev, room: updatedActiveRoom, rooms: updatedRooms };
+      const nextState = syncActivePropertyOnState({ ...prev, room: updatedActiveRoom, rooms: updatedRooms });
       broadcastSimulationState(nextState);
       return nextState;
     });
@@ -838,14 +1019,14 @@ export default function App() {
 
       const updatedActiveRoom = updatedRooms.find(r => r.id === activeRId) || updatedRooms[0];
 
-      const nextState: SimulationState = {
+      const nextState = syncActivePropertyOnState({
         ...prev,
         room: updatedActiveRoom,
         rooms: updatedRooms,
         selectedType: 'room',
         selectedId: updatedActiveRoom.id,
         selectedParentTentId: null
-      };
+      });
       broadcastSimulationState(nextState);
       return nextState;
     });
@@ -867,7 +1048,7 @@ export default function App() {
 
       const updatedActiveRoom = updatedRooms.find(r => r.id === activeRId) || updatedRooms[0];
 
-      const nextState: SimulationState = {
+      const nextState = syncActivePropertyOnState({
         ...prev,
         room: updatedActiveRoom,
         rooms: updatedRooms,
@@ -884,7 +1065,7 @@ export default function App() {
             message: `${newTent.name} added to ${updatedActiveRoom.name}.`
           }
         ]
-      };
+      });
       broadcastSimulationState(nextState);
       return nextState;
     });
@@ -943,7 +1124,7 @@ export default function App() {
 
       const updatedActiveRoom = updatedRooms.find(r => r.id === activeRId) || updatedRooms[0];
 
-      const nextState: SimulationState = {
+      const nextState = syncActivePropertyOnState({
         ...prev,
         room: updatedActiveRoom,
         rooms: updatedRooms,
@@ -962,7 +1143,7 @@ export default function App() {
               : `${newItem.name} introduced into ${destinationName}.`
           }
         ]
-      };
+      });
       broadcastSimulationState(nextState);
       return nextState;
     });
@@ -990,7 +1171,7 @@ export default function App() {
       const { updatedSource, updatedTarget } = connectRooms(activeR, rawNewRoom, wallToConnect);
       const updatedRooms = currentRooms.map(r => r.id === updatedSource.id ? updatedSource : r).concat([updatedTarget]);
 
-      const nextState: SimulationState = {
+      const nextState = syncActivePropertyOnState({
         ...prev,
         rooms: updatedRooms,
         activeRoomId: updatedTarget.id,
@@ -1009,7 +1190,7 @@ export default function App() {
             message: `Connected ${updatedTarget.name} through the ${getWallDisplayName(wallToConnect)} of ${updatedSource.name}.`
           }
         ]
-      };
+      });
       broadcastSimulationState(nextState);
       return nextState;
     });
@@ -1027,7 +1208,7 @@ export default function App() {
       const remainingRooms = currentRooms.filter(r => r.id !== roomId);
       const nextActiveRoom = prev.activeRoomId === roomId ? remainingRooms[0] : (currentRooms.find(r => r.id === prev.activeRoomId) || remainingRooms[0]);
 
-      const nextState: SimulationState = {
+      const nextState = syncActivePropertyOnState({
         ...prev,
         rooms: remainingRooms,
         activeRoomId: nextActiveRoom.id,
@@ -1045,7 +1226,7 @@ export default function App() {
             message: `Removed room "${deletedRoom?.name || roomId}" from facility.`
           }
         ]
-      };
+      });
       broadcastSimulationState(nextState);
       return nextState;
     });
@@ -1057,14 +1238,14 @@ export default function App() {
       const currentRooms = prev.rooms && prev.rooms.length > 0 ? prev.rooms : [prev.room];
       const targetRoom = currentRooms.find(r => r.id === roomId);
       if (!targetRoom) return prev;
-      const nextState: SimulationState = {
+      const nextState = syncActivePropertyOnState({
         ...prev,
         activeRoomId: roomId,
         room: targetRoom,
         selectedType: 'room',
         selectedId: roomId,
         selectedParentTentId: null
-      };
+      });
       broadcastSimulationState(nextState);
       return nextState;
     });
@@ -1081,7 +1262,7 @@ export default function App() {
         ...prev.outdoorLocation,
         customCo2Ppm: co2Ppm
       };
-      const nextState: SimulationState = {
+      const nextState = syncActivePropertyOnState({
         ...prev,
         outside: updatedOutside,
         outdoorLocation: updatedLocation,
@@ -1095,7 +1276,7 @@ export default function App() {
             message: `Adjusted atmospheric background baseline to ${co2Ppm} PPM.`
           }
         ]
-      };
+      });
       broadcastSimulationState(nextState);
       return nextState;
     });
@@ -1311,6 +1492,8 @@ export default function App() {
   }
 
   const activeRoom = (state.rooms && state.rooms.find(r => r.id === (state.activeRoomId || state.room.id))) || state.room;
+  const activeProperty = getActiveProperty(state);
+  const ownedProperties = state.properties || (activeProperty ? [activeProperty] : []);
 
   return (
     <div className="min-h-screen bg-zinc-950 text-zinc-100 font-sans selection:bg-emerald-500/30 selection:text-emerald-200">
@@ -1319,7 +1502,7 @@ export default function App() {
           <GameWorld
             state={state}
             onUpdateState={(updater) => setState(prev => {
-              const next = updater(prev);
+              const next = syncActivePropertyOnState(updater(prev));
               broadcastSimulationState(next);
               return next;
             })}
@@ -1330,6 +1513,15 @@ export default function App() {
             }}
             onOpenAddRoom={handleOpenAddRoom}
             onOpenHarvestModal={() => setIsHarvestModalOpen(true)}
+            onOpenWorldMap={() => setIsLocationModalOpen(true)}
+            onSelectProperty={handleSelectProperty}
+            onOpenCloudSimulations={() => {
+              if (currentUser) {
+                setIsCloudSimsModalOpen(true);
+              } else {
+                setIsCloudAuthModalOpen(true);
+              }
+            }}
             onSwitchToDashboard={() => {
               window.location.hash = '';
               setViewMode('dashboard');
@@ -1392,12 +1584,16 @@ export default function App() {
               room={activeRoom}
               rooms={state.rooms || [state.room]}
               activeRoomId={state.activeRoomId || state.room.id}
+              properties={ownedProperties}
+              activePropertyId={activeProperty?.id}
+              activeProperty={activeProperty}
               selectedId={state.selectedId}
               selectedType={state.selectedType}
               tempUnit={state.tempUnit}
               onSelectRoom={handleSelectRoom}
               onSelectTent={handleSelectTent}
               onSelectActiveRoom={handleSelectActiveRoom}
+              onSelectProperty={handleSelectProperty}
               onOpenAddRoom={handleOpenAddRoom}
               onDeleteRoom={handleDeleteRoom}
               onOpenAddTent={() => {
@@ -1448,6 +1644,7 @@ export default function App() {
                 room={activeRoom}
                 rooms={state.rooms || [state.room]}
                 activeRoomId={state.activeRoomId || state.room.id}
+                houseProperty={activeProperty}
                 selectedId={state.selectedId}
                 selectedType={state.selectedType}
                 onSelectRoom={handleSelectRoom}
@@ -1529,16 +1726,22 @@ export default function App() {
         outsideClimate={state.outside}
         sourceWall={addRoomSourceWall}
         sourceRoomName={activeRoom.name}
+        houseProperty={activeProperty}
       />
 
-      {/* Location / Zip Code Modal */}
-      <LocationModal
-        currentLocation={state.outdoorLocation}
-        simTime={state.simTime}
+      {/* World Property Map & Real-World Locations Modal */}
+      <WorldMapModal
         isOpen={isLocationModalOpen}
         onClose={() => setIsLocationModalOpen(false)}
-        onUpdateLocation={handleUpdateOutdoorLocation}
+        properties={ownedProperties}
+        activePropertyId={activeProperty?.id || ''}
+        simTime={state.simTime}
+        tempUnit={state.tempUnit}
         outdoorCo2Ppm={state.outside.co2Ppm || state.outdoorLocation.customCo2Ppm || 420}
+        onSelectProperty={handleSelectProperty}
+        onAcquireProperty={handleAcquireProperty}
+        onDeleteProperty={handleDeleteProperty}
+        onUpdateLocationOnly={handleUpdateOutdoorLocation}
         onUpdateOutdoorCo2={handleUpdateOutdoorCo2}
       />
 

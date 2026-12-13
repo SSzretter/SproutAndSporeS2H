@@ -591,13 +591,57 @@ export interface HarvestRecord {
   notes?: string;
 }
 
+export type HouseStyle =
+  | 'colonial'
+  | 'craftsman'
+  | 'adobe'
+  | 'bungalow'
+  | 'alpine'
+  | 'townhouse';
+
+export type ClimateBiome =
+  | 'temperate_forest'
+  | 'arid_desert'
+  | 'coastal_pacific'
+  | 'subtropical'
+  | 'alpine_boreal'
+  | 'urban_metro';
+
+export interface HouseShellSpec {
+  style: HouseStyle;
+  biome: ClimateBiome;
+  footprintLengthFt: number;
+  footprintWidthFt: number;
+  stories: 1 | 2;
+  roofPitch: number;
+  sidingColor: string;
+  trimColor: string;
+  roofColor: string;
+  lotSizeFt: number;
+  seed: number;
+}
+
+export interface HouseProperty {
+  id: string;
+  name: string;
+  addressLabel?: string;
+  outdoorLocation: OutdoorLocation;
+  outside: OutsideConditions;
+  shell: HouseShellSpec;
+  rooms: Room[];
+  activeRoomId: string;
+  acquiredAt: number;
+}
+
 export interface SimulationState {
   simTime: number; // timestamp in ms (default 2 months ago from current date)
   startTime: number;
   speed: number; // 0 = paused, 1, 5, 30, 120, 720
   outside: OutsideConditions;
   outdoorLocation: OutdoorLocation;
-  rooms?: Room[]; // All facility rooms
+  properties?: HouseProperty[]; // Owned real-world houses/properties
+  activePropertyId?: string; // Currently occupied HouseProperty ID
+  rooms?: Room[]; // Active property's facility rooms
   activeRoomId?: string; // Currently active room ID
   room: Room; // Active room (for backwards compatibility and direct access)
   tempUnit: 'F' | 'C';

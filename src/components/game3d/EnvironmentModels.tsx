@@ -2,12 +2,12 @@ import React, { useRef } from 'react';
 import { useFrame, ThreeEvent } from '@react-three/fiber';
 import { Grid } from '@react-three/drei';
 import * as THREE from 'three';
-import { Room, Tent } from '../../types/sim';
+import { HouseShellSpec, OutsideConditions, Room, Tent } from '../../types/sim';
 import { Vec3 } from './coords';
 import { AssetSlot, BreakerPanel, CagedWorkLight, RollerShutter } from './AssetModels';
 import type { WallSide } from '../../types/sim';
 import { roomSurfaces, SurfaceKind, useSurfaceMaps } from './surfaceTextures';
-import { GardenSurroundings } from './OutdoorModels';
+import { GardenSurroundings, HouseExteriorGrounds } from './OutdoorModels';
 
 /**
  * A vertical wall panel that fades out whenever the camera is on its outward side,
@@ -22,7 +22,8 @@ function FadingWall({
   opacity,
   metalness = 0,
   fadedOpacity = 0.04,
-  surface
+  surface,
+  nonInteractive = false
 }: {
   center: Vec3;
   width: number;
@@ -33,6 +34,7 @@ function FadingWall({
   metalness?: number;
   fadedOpacity?: number;
   surface?: SurfaceKind; // textured finish; `color` is used without one
+  nonInteractive?: boolean;
 }) {
   const maps = useSurfaceMaps(surface, width, height);
   const matRef = useRef<THREE.MeshStandardMaterial>(null);
@@ -55,7 +57,12 @@ function FadingWall({
   });
 
   return (
-    <mesh ref={meshRef} position={center} rotation={[0, rotationY, 0]}>
+    <mesh
+      ref={meshRef}
+      position={center}
+      rotation={[0, rotationY, 0]}
+      raycast={nonInteractive ? () => null : undefined}
+    >
       <planeGeometry args={[width, height]} />
       <meshStandardMaterial
         ref={matRef}
@@ -193,7 +200,137 @@ function GardenFence({ L, W, doorSides }: { L: number; W: number; doorSides: Wal
   );
 }
 
-export function RoomModel({ room, onFloorClick, doorSides = [], outsideDoorSide }: { room: Room; onFloorClick: (e: ThreeEvent<MouseEvent>) => void; doorSides?: WallSide[]; outsideDoorSide?: WallSide }) {
+/**
+ * Auto-generated outer House Shell wrapping indoor rooms: concrete plinth, entry porch aligned
+ * to the exterior door, camera-fading siding facades, and a pitched/parapet roof that fades cleanly
+ * whenever looking down or inward so interior grow spaces are never obstructed.
+ */
+function HouseShellExterior({
+  L,
+  W,
+  H,
+  houseShell,
+  outsideDoorSide
+}: {
+  L: number;
+  W: number;
+  H: number;
+  houseShell: HouseShellSpec;
+  outsideDoorSide?: WallSide;
+}) {
+  const shellL = Math.max(houseShell.footprintLengthFt, L + 4);
+  const shellW = Math.max(houseShell.footprintWidthFt, W + 4);
+  const shellH = houseShell.stories === 2 ? Math.max(H + 3.5, 13.5) : Math.max(H + 1.5, 9.5);
+  const side = outsideDoorSide || 'left';
+
+  let minX = (L - shellL) / 2;
+  let minZ = (W - shellW) / 2;
+  if (side === 'left') {
+    minX = -1.6;
+  } else if (side === 'right') {
+    minX = L + 1.6 - shellL;
+  } else if (side === 'back') {
+    minZ = -1.6;
+  } else {
+    minZ = W + 1.6 - shellW;
+  }
+  const maxX = minX + shellL;
+  const maxZ = minZ + shellW;
+  const cx = (minX + maxX) / 2;
+  const cz = (minZ + maxZ) / 2;
+
+  const roofMatRef = useRef<THREE.MeshStandardMaterial>(null);
+  useFrame(({ camera }) => {
+    if (!roofMatRef.current) return;
+    // Fade the roof out when inside or looking from above so rooms stay visible
+    const insideFootprint =
+      camera.position.x > minX - 2 &&
+      camera.position.x < maxX + 2 &&
+      camera.position.z > minZ - 2 &&
+      camera.position.z < maxZ + 2;
+    const lookingDown = camera.position.y > H + 1.5;
+    const target = insideFootprint || lookingDown ? 0.04 : 0.92;
+    roofMatRef.current.opacity += (target - roofMatRef.current.opacity) * 0.16;
+    roofMatRef.current.depthWrite = roofMatRef.current.opacity > 0.85;
+  });
+
+  const isFlat = houseShell.style === 'adobe' || houseShell.style === 'townhouse';
+  const roofH = isFlat ? 1.1 : Math.max(3.2, Math.min(7.5, shellW * houseShell.roofPitch * 0.45));
+
+  // Entry porch coordinates aligned right outside the exterior doorway
+  const porchPos: Vec3 =
+    side === 'left' ? [minX - 2.2, 0.2, W / 2]
+      : side === 'right' ? [maxX + 2.2, 0.2, W / 2]
+      : side === 'back' ? [L / 2, 0.2, minZ - 2.2]
+      : [L / 2, 0.2, maxZ + 2.2];
+  const porchArgs: [number, number, number] =
+    side === 'left' || side === 'right' ? [4.4, 0.45, 7.5] : [7.5, 0.45, 4.4];
+
+  return (
+    <group>
+      {/* Stone/Concrete Foundation Plinth */}
+      <mesh position={[cx, 0.18, cz]} raycast={() => null}>
+        <boxGeometry args={[shellL + 0.6, 0.4, shellW + 0.6]} />
+        <meshStandardMaterial color="#44403c" roughness={0.95} />
+      </mesh>
+
+      {/* Exterior Entry Porch Platform */}
+      <mesh position={porchPos} raycast={() => null}>
+        <boxGeometry args={porchArgs} />
+        <meshStandardMaterial color="#78716c" roughness={0.92} />
+      </mesh>
+
+      {/* Corner Trim Posts */}
+      {(
+        [
+          [minX, minZ],
+          [maxX, minZ],
+          [minX, maxZ],
+          [maxX, maxZ]
+        ] as Array<[number, number]>
+      ).map(([px, pz], idx) => (
+        <mesh key={idx} position={[px, shellH / 2, pz]} raycast={() => null}>
+          <boxGeometry args={[0.38, shellH, 0.38]} />
+          <meshStandardMaterial color={houseShell.trimColor} roughness={0.75} />
+        </mesh>
+      ))}
+
+      {/* Camera-Fading Exterior Siding Facades */}
+      <FadingWall center={[cx, shellH / 2, minZ]} width={shellL} height={shellH} normal={[0, -1]} color={houseShell.sidingColor} opacity={0.96} fadedOpacity={0.03} nonInteractive />
+      <FadingWall center={[cx, shellH / 2, maxZ]} width={shellL} height={shellH} normal={[0, 1]} color={houseShell.sidingColor} opacity={0.96} fadedOpacity={0.03} nonInteractive />
+      <FadingWall center={[minX, shellH / 2, cz]} width={shellW} height={shellH} normal={[-1, 0]} color={houseShell.sidingColor} opacity={0.96} fadedOpacity={0.03} nonInteractive />
+      <FadingWall center={[maxX, shellH / 2, cz]} width={shellW} height={shellH} normal={[1, 0]} color={houseShell.sidingColor} opacity={0.96} fadedOpacity={0.03} nonInteractive />
+
+      {/* Camera-Fading Roof */}
+      {isFlat ? (
+        <mesh position={[cx, shellH + roofH / 2, cz]} raycast={() => null}>
+          <boxGeometry args={[shellL + 0.4, roofH, shellW + 0.4]} />
+          <meshStandardMaterial ref={roofMatRef} color={houseShell.roofColor} transparent opacity={0.1} roughness={0.9} />
+        </mesh>
+      ) : (
+        <mesh position={[cx, shellH + roofH / 2, cz]} rotation={[0, Math.PI / 4, 0]} raycast={() => null}>
+          <coneGeometry args={[Math.max(shellL, shellW) * 0.72, roofH, 4]} />
+          <meshStandardMaterial ref={roofMatRef} color={houseShell.roofColor} transparent opacity={0.1} roughness={0.9} flatShading />
+        </mesh>
+      )}
+    </group>
+  );
+}
+
+export function RoomModel({
+  room,
+  onFloorClick,
+  doorSides = [],
+  outsideDoorSide,
+  houseShell
+}: {
+  room: Room;
+  onFloorClick: (e: ThreeEvent<MouseEvent>) => void;
+  doorSides?: WallSide[];
+  outsideDoorSide?: WallSide;
+  houseShell?: HouseShellSpec;
+  outside?: OutsideConditions;
+}) {
   const { length: L, width: W, height: H } = room.dimensions;
   const isOutdoor = room.environmentType === 'outdoor_garden';
   const isGreenhouse = room.environmentType === 'greenhouse';
@@ -203,14 +340,16 @@ export function RoomModel({ room, onFloorClick, doorSides = [], outsideDoorSide 
 
   return (
     <group>
-      {/* Surrounding ground (yard outside the room); a garden gets lawn, plants and trees instead */}
+      {/* Surrounding biome terrain & auto-generated house exterior */}
       {isOutdoor ? (
-        <GardenSurroundings room={room} doorSides={doorSides} outsideDoorSide={outsideDoorSide} />
+        <GardenSurroundings room={room} doorSides={doorSides} outsideDoorSide={outsideDoorSide} houseShell={houseShell} />
       ) : (
-        <mesh rotation={[-Math.PI / 2, 0, 0]} position={[L / 2, -0.02, W / 2]}>
-          <planeGeometry args={[L + 60, W + 60]} />
-          <meshStandardMaterial color={isGreenhouse ? '#365314' : '#0c0c0e'} roughness={1} />
-        </mesh>
+        <>
+          <HouseExteriorGrounds L={L} W={W} houseShell={houseShell} outsideDoorSide={outsideDoorSide} />
+          {!isGreenhouse && houseShell && (
+            <HouseShellExterior L={L} W={W} H={H} houseShell={houseShell} outsideDoorSide={outsideDoorSide} />
+          )}
+        </>
       )}
 
       {/* Walkable floor */}

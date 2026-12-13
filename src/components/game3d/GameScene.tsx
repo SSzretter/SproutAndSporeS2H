@@ -1,7 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import { Canvas, useFrame, useThree, ThreeEvent } from '@react-three/fiber';
 import * as THREE from 'three';
-import { Room, Tent, Item, PlantItem, MushroomItem, EquipmentItem, PersonItem, Position3D } from '../../types/sim';
+import { HouseShellSpec, OutsideConditions, Room, Tent, Item, PlantItem, MushroomItem, EquipmentItem, PersonItem, Position3D } from '../../types/sim';
 import { ROLE_METADATA, isCropHarvestReady } from '../../utils/npcWorker';
 import { tentWorldOrigin, itemWorldPosition, isCeilingMounted, Vec3 } from './coords';
 import { PlantModel } from './PlantModel';
@@ -41,6 +41,8 @@ export interface FloatingText {
 
 interface GameSceneProps {
   room: Room;
+  houseShell?: HouseShellSpec;
+  outside?: OutsideConditions;
   simTime: number;
   doorways: Doorway[];
   hoveredId: string | null;
@@ -586,8 +588,8 @@ function CameraRig({
   );
 }
 
-/** Indoor fill + time-of-day sun/sky for outdoor gardens & greenhouses, plus lit grow lights. */
-function SceneLighting({ room, simTime }: { room: Room; simTime: number }) {
+/** Indoor fill + time-of-day sun/sky for outdoor gardens, houses & greenhouses, plus lit grow lights. */
+function SceneLighting({ room, simTime, houseShell }: { room: Room; simTime: number; houseShell?: HouseShellSpec }) {
   const date = new Date(simTime);
   const hour = date.getHours() + date.getMinutes() / 60;
   const daylight = Math.max(0, Math.sin(((hour - 6) / 12) * Math.PI));
@@ -605,16 +607,19 @@ function SceneLighting({ room, simTime }: { room: Room; simTime: number }) {
   room.tents.forEach(t => addLights(t.items, t));
   addLights(room.items);
 
+  const biome = houseShell?.biome || 'temperate_forest';
+  const daySkyHex = biome === 'arid_desert' ? '#fcd34d' : biome === 'coastal_pacific' ? '#94a3b8' : '#7dd3fc';
   const sky = exposed
-    ? new THREE.Color('#0b1020').lerp(new THREE.Color('#7dd3fc'), daylight)
-    : new THREE.Color('#09090b');
+    ? new THREE.Color('#0b1020').lerp(new THREE.Color(daySkyHex), daylight)
+    : new THREE.Color('#0b0f17').lerp(new THREE.Color('#334155'), daylight * 0.6);
 
   return (
     <>
       <color attach="background" args={[sky]} />
+      <fog attach="fog" args={[sky.getStyle(), 44, 130]} />
       {/* Image-based fill and reflections; the flat fills are lower than before since the environment adds light */}
-      <SceneEnvironment exposed={exposed} daylight={daylight} />
-      <hemisphereLight args={['#e0f2fe', '#1c1917', exposed ? 0.2 + daylight * 0.45 : 0.35]} />
+      <SceneEnvironment exposed={exposed} daylight={daylight} biome={biome} />
+      <hemisphereLight args={['#e0f2fe', '#1c1917', exposed ? 0.2 + daylight * 0.45 : 0.35 + daylight * 0.12]} />
       <ambientLight intensity={exposed ? 0.1 + daylight * 0.15 : 0.18} />
       <KeyLight room={room} exposed={exposed} daylight={daylight} />
       {growLights.map((pos, i) => (
@@ -805,7 +810,7 @@ function buildWorldLabels(
 const isInGrowSpace = (item: Item) => item.category !== 'person' || !item.dutyStatus || item.dutyStatus === 'working';
 
 function SceneContent(props: GameSceneProps & { labels: WorldLabel[]; labelRegistry: LabelRegistry }) {
-  const { room, simTime, doorways, hoveredId, playerRef, cameraYawRef, onHover, onClickItem, onClickTent, onClickDoor, onClickFloor, onRightClickItem, onRightClickTent, labels, labelRegistry } = props;
+  const { room, houseShell, outside, simTime, doorways, hoveredId, playerRef, cameraYawRef, onHover, onClickItem, onClickTent, onClickDoor, onClickFloor, onRightClickItem, onRightClickTent, labels, labelRegistry } = props;
   const sel = props.selectedTarget;
   const selectedId = !sel ? null : sel.kind === 'item' ? sel.item.id : sel.kind === 'tent' ? sel.tent.id : null;
   const hour = new Date(simTime).getHours();
@@ -817,9 +822,9 @@ function SceneContent(props: GameSceneProps & { labels: WorldLabel[]; labelRegis
 
   return (
     <>
-      <SceneLighting room={room} simTime={simTime} />
+      <SceneLighting room={room} simTime={simTime} houseShell={houseShell} />
       <CameraRig playerRef={playerRef} cameraYawRef={cameraYawRef} room={room} selectedTarget={props.selectedTarget} hoverTarget={props.hoverTarget} onUpdateItemPosition={props.onUpdateItemPosition} onUpdateTentPosition={props.onUpdateTentPosition} onCameraFocusChange={props.onCameraFocusChange} />
-      <RoomModel room={room} onFloorClick={handleFloorClick} doorSides={doorways.map(d => d.side)} outsideDoorSide={doorways.find(d => d.isExterior)?.side} />
+      <RoomModel room={room} houseShell={houseShell} outside={outside} onFloorClick={handleFloorClick} doorSides={doorways.map(d => d.side)} outsideDoorSide={doorways.find(d => d.isExterior)?.side} />
       {doorways.map(door => (
         <DoorwayModel
           key={`${door.side}-${door.roomId}`}
