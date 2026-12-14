@@ -82,13 +82,17 @@ import {
   Check
 } from 'lucide-react';
 
-// Cultivator speeds at 60 ticks per second: an easy walk (~4.3 ft/s), or a jog (~6.6 ft/s) while Shift is held
+// Cultivator speeds per 1/60 s: an easy walk (~4.3 ft/s), or a jog (~9 ft/s) while Shift is held.
+// Steps scale by the real time since the last one, so dropped timer ticks don't slow the walk.
 const WALK_SPEED_FT_PER_TICK = 0.072;
-const JOG_SPEED_FT_PER_TICK = 0.11;
+const JOG_SPEED_FT_PER_TICK = 0.15; // ~9 ft/s
+const MOVE_TICK_MS = 1000 / 60;
 // How far (ft, beyond a crop's footprint edge) the cultivator can reach with E / Space
 const REACH_FT = 3;
 // Doorways are 3ft wide openings centered on the left/right walls
 const DOOR_HALF_WIDTH_FT = 1.5;
+// A door click must land this close (ft) to a perimeter wall
+const DOOR_WALL_SNAP_FT = 2.5;
 
 /** Where the cultivator appears when entering a room: front-center of the floor. */
 function getSpawnPoint(room: Room): { x: number; y: number; targetX: number; targetY: number; facing: number } {
@@ -217,6 +221,8 @@ export const GameWorld: React.FC<GameWorldProps> = ({
 
   // Player cultivator avatar state (room-floor feet), resumed from the saved position when it is in this room
   const initialRoom = (state.rooms && state.rooms.find(r => r.id === (state.activeRoomId || state.room.id))) || state.room;
+  const keysPressedRef = useRef<Record<string, boolean>>({});
+  const lastMoveAtRef = useRef(performance.now());
   const playerRef = useRef<PlayerState>((() => {
     const saved = state.playerPosition;
     const start = saved && saved.roomId === initialRoom.id
@@ -519,7 +525,12 @@ export const GameWorld: React.FC<GameWorldProps> = ({
 
   // Keyboard navigation (WASD / Arrows + Hotkeys 1-6 + E / Space)
   useEffect(() => {
-    const keysPressed: Record<string, boolean> = {};
+    // Held keys live in a ref: this effect re-runs every sim tick (currentRoom changes), and a fresh
+    // map each time dropped held keys, so the walk stalled every second and a held Shift was lost.
+    const keysPressed = keysPressedRef.current;
+    const handleBlur = () => {
+      for (const k of Object.keys(keysPressed)) keysPressed[k] = false;
+    };
 
     const handleKeyDown = (e: KeyboardEvent) => {
       // Don't capture inputs if typing inside an input/textarea/select
@@ -528,6 +539,11 @@ export const GameWorld: React.FC<GameWorldProps> = ({
       if (e.key === 'Escape') {
         if (wallStart) {
           setWallStart(null);
+          return;
+        }
+        if (activeTool === 'build') {
+          setActiveTool('inspect');
+          setHoverFloorPt(null);
           return;
         }
         if (inGameInspectorTarget) {
@@ -545,6 +561,7 @@ export const GameWorld: React.FC<GameWorldProps> = ({
       if (inGameInspectorTarget || isInventoryOpen) return;
 
       keysPressed[e.key.toLowerCase()] = true;
+      keysPressed['shift'] = e.shiftKey;
 
       // Hotbar tool shortcuts
       if (e.key === '1') setActiveTool('inspect');
@@ -584,14 +601,19 @@ export const GameWorld: React.FC<GameWorldProps> = ({
 
     const handleKeyUp = (e: KeyboardEvent) => {
       keysPressed[e.key.toLowerCase()] = false;
+      keysPressed['shift'] = e.shiftKey;
     };
 
     window.addEventListener('keydown', handleKeyDown);
     window.addEventListener('keyup', handleKeyUp);
+    window.addEventListener('blur', handleBlur);
 
     // Continuous movement loop (room feet). WASD moves relative to the camera's view direction.
     const moveInterval = setInterval(() => {
       const p = playerRef.current;
+      const nowMs = performance.now();
+      const ticks = Math.min(4, Math.max(0, (nowMs - lastMoveAtRef.current) / MOVE_TICK_MS));
+      lastMoveAtRef.current = nowMs;
 
       if (inGameInspectorTarget || isInventoryOpen) {
         p.isMoving = false;
@@ -606,7 +628,7 @@ export const GameWorld: React.FC<GameWorldProps> = ({
       if (keysPressed['a'] || keysPressed['arrowleft']) strafe -= 1;
       const usingKeys = forward !== 0 || strafe !== 0;
       p.running = !!keysPressed['shift'];
-      const speed = p.running ? JOG_SPEED_FT_PER_TICK : WALK_SPEED_FT_PER_TICK;
+      const speed = (p.running ? JOG_SPEED_FT_PER_TICK : WALK_SPEED_FT_PER_TICK) * ticks;
 
       let dx = 0;
       let dy = 0;
@@ -661,7 +683,7 @@ export const GameWorld: React.FC<GameWorldProps> = ({
       p.facing = Math.atan2(dx, dy);
       p.isMoving = true;
       p.walkFrame += 0.2;
-      p.stepTimer += 1;
+      p.stepTimer += ticks * (p.running ? 1.5 : 1);
       if (p.stepTimer > 14) {
         p.stepTimer = 0;
         soundEffects.playStep();
@@ -687,6 +709,7 @@ export const GameWorld: React.FC<GameWorldProps> = ({
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('keyup', handleKeyUp);
+      window.removeEventListener('blur', handleBlur);
       clearInterval(moveInterval);
     };
   }, [currentRoom, inGameInspectorTarget, isInventoryOpen, activeTool, wallStart]);
@@ -1173,7 +1196,7 @@ export const GameWorld: React.FC<GameWorldProps> = ({
   };
 
   // Snaps a floor point to the nearest perimeter wall for Door placement
-  const snapPerimeterWall = (x: number, y: number, room: Room): { side: WallSide; offsetFt: number } => {
+  const snapPerimeterWall = (x: number, y: number, room: Room): { side: WallSide; offsetFt: number; distFt: number } => {
     const { length: L, width: W } = room.dimensions;
     const dists: Array<{ side: WallSide; d: number; along: number }> = [
       { side: 'left', d: Math.abs(x), along: y },
@@ -1183,7 +1206,7 @@ export const GameWorld: React.FC<GameWorldProps> = ({
     ];
     dists.sort((a, b) => a.d - b.d);
     const best = dists[0];
-    return { side: best.side, offsetFt: clampDoorOffsetFt(room, best.side, best.along) };
+    return { side: best.side, offsetFt: clampDoorOffsetFt(room, best.side, best.along), distFt: best.d };
   };
 
   // Snaps a wall endpoint cleanly to 0.5ft grid + orthogonal axis alignment
@@ -1199,10 +1222,21 @@ export const GameWorld: React.FC<GameWorldProps> = ({
     return { x: sx, y: sy };
   };
 
+  // Doors need a wall: rooms and greenhouses have one, an outdoor garden (a fence) doesn't, and the
+  // click must be near it. Stairs need a room: indoor floors only, never a garden or greenhouse.
+  const roomHasWalls = currentRoom.environmentType !== 'outdoor_garden';
+  const roomTakesStairs = currentRoom.environmentType !== 'outdoor_garden' && currentRoom.environmentType !== 'greenhouse';
+  const doorWallAt = (x: number, y: number) => {
+    if (!roomHasWalls) return null;
+    const snapped = snapPerimeterWall(x, y, currentRoom);
+    return snapped.distFt <= DOOR_WALL_SNAP_FT ? snapped : null;
+  };
+
   const buildPreview: BuildPreview | null = (() => {
     if (activeTool !== 'build' || !hoverFloorPt) return null;
     if (buildSubTool === 'door') {
-      const snapped = snapPerimeterWall(hoverFloorPt.x, hoverFloorPt.y, currentRoom);
+      const snapped = doorWallAt(hoverFloorPt.x, hoverFloorPt.y);
+      if (!snapped) return null;
       const targetRoom = doorTargetRoomId !== OUTSIDE_DOOR_ID ? allRooms.find(r => r.id === doorTargetRoomId) : null;
       return {
         kind: 'door',
@@ -1224,6 +1258,7 @@ export const GameWorld: React.FC<GameWorldProps> = ({
       };
     }
     if (buildSubTool === 'stair_up' || buildSubTool === 'stair_down') {
+      if (!roomTakesStairs) return null;
       const margin = 3.8;
       const sx = Math.round(Math.max(margin, Math.min(currentRoom.dimensions.length - margin, hoverFloorPt.x)) * 2) / 2;
       const sy = Math.round(Math.max(margin, Math.min(currentRoom.dimensions.width - margin, hoverFloorPt.y)) * 2) / 2;
@@ -1246,24 +1281,29 @@ export const GameWorld: React.FC<GameWorldProps> = ({
    * generates a matching floor level (Basement -1F or Upper Floor +1F/+2F) with a paired return stair.
    */
   const handleTravelStairs = (stair: Staircase) => {
+    if (!roomTakesStairs) {
+      // Older saves could put stairs in a yard; they lead nowhere (remove them in Build mode)
+      addFloatingText('🪜 These stairs lead nowhere: stairs belong inside a room', stair.x, stair.y, '#fbbf24');
+      return;
+    }
     const currentLevel = getRoomFloorLevel(currentRoom);
     const targetLevel = currentLevel + (stair.direction === 'up' ? 1 : -1);
     const returnDir: 'up' | 'down' = stair.direction === 'up' ? 'down' : 'up';
     soundEffects.playDoor();
 
-    const existingDest = allRooms.find(
-      r =>
-        r.id !== currentRoom.id &&
-        r.environmentType !== 'outdoor_garden' &&
-        r.environmentType !== 'greenhouse' &&
-        getRoomFloorLevel(r) === targetLevel
+    // The room this stair is linked to wins; else any indoor room on the floor it leads to
+    const isIndoor = (r: Room) => r.environmentType !== 'outdoor_garden' && r.environmentType !== 'greenhouse';
+    const linked = stair.targetRoomId ? allRooms.find(r => r.id === stair.targetRoomId && r.id !== currentRoom.id && isIndoor(r)) : undefined;
+    const existingDest = linked ?? allRooms.find(
+      r => r.id !== currentRoom.id && isIndoor(r) && getRoomFloorLevel(r) === targetLevel
     );
 
     let spawnX = Math.max(2, Math.min(currentRoom.dimensions.length - 2, stair.x));
     let spawnY = Math.max(2, Math.min(currentRoom.dimensions.width - 2, stair.y));
 
     if (existingDest) {
-      const paired = (existingDest.stairs || []).find(s => s.direction === returnDir) || existingDest.stairs?.[0];
+      const paired = (existingDest.stairs || []).find(s => s.targetRoomId === currentRoom.id)
+        || (existingDest.stairs || []).find(s => s.direction === returnDir);
       const landedX = paired ? paired.x : Math.min(existingDest.dimensions.length - 3.5, Math.max(3.5, stair.x));
       const landedY = paired ? paired.y : Math.min(existingDest.dimensions.width - 3.5, Math.max(3.5, stair.y));
       spawnX = Math.max(1.5, Math.min(existingDest.dimensions.length - 1.5, landedX + 3.2));
@@ -1272,6 +1312,9 @@ export const GameWorld: React.FC<GameWorldProps> = ({
       onUpdateState(prev => {
         const rooms = prev.rooms && prev.rooms.length > 0 ? prev.rooms : [prev.room];
         const nextRooms = rooms.map(rm => {
+          if (rm.id === currentRoom.id && stair.targetRoomId !== existingDest.id) {
+            return { ...rm, stairs: (rm.stairs || []).map(s => (s.id === stair.id ? { ...s, targetRoomId: existingDest.id } : s)) };
+          }
           if (rm.id === existingDest.id && !paired) {
             const retStair: Staircase = {
               id: `stair-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
@@ -1321,7 +1364,8 @@ export const GameWorld: React.FC<GameWorldProps> = ({
       referenceRoom: currentRoom,
       targetLevel,
       outside: state.outside,
-      outdoorCo2Ppm: state.outside.co2Ppm
+      outdoorCo2Ppm: state.outside.co2Ppm,
+      rooms: allRooms
     });
     const landedX = Math.min(newLevelRoom.dimensions.length - 3.8, Math.max(3.8, stair.x));
     const landedY = Math.min(newLevelRoom.dimensions.width - 3.8, Math.max(3.8, stair.y));
@@ -1389,7 +1433,8 @@ export const GameWorld: React.FC<GameWorldProps> = ({
       referenceRoom: currentRoom,
       targetLevel,
       outside: state.outside,
-      outdoorCo2Ppm: state.outside.co2Ppm
+      outdoorCo2Ppm: state.outside.co2Ppm,
+      rooms: allRooms
     });
     soundEffects.playClick();
     onUpdateState(prev => {
@@ -1592,7 +1637,11 @@ export const GameWorld: React.FC<GameWorldProps> = ({
   const handleSceneClickFloor = (x: number, y: number) => {
     if (activeTool === 'build') {
       if (buildSubTool === 'door') {
-        const snapped = snapPerimeterWall(x, y, currentRoom);
+        const snapped = doorWallAt(x, y);
+        if (!snapped) {
+          addFloatingText(roomHasWalls ? '🚪 Click next to a wall to place a door' : '🚪 Doors need a wall: there are none out here', x, y, '#fbbf24');
+          return;
+        }
         const targetRoom = doorTargetRoomId !== OUTSIDE_DOOR_ID ? allRooms.find(r => r.id === doorTargetRoomId) : null;
         soundEffects.playClick();
         onUpdateState(prev => {
@@ -1665,6 +1714,10 @@ export const GameWorld: React.FC<GameWorldProps> = ({
       }
 
       if (buildSubTool === 'stair_up' || buildSubTool === 'stair_down') {
+        if (!roomTakesStairs) {
+          addFloatingText('🪜 Stairs go inside a room, not outdoors', x, y, '#fbbf24');
+          return;
+        }
         const margin = 3.8;
         const sx = Math.round(Math.max(margin, Math.min(currentRoom.dimensions.length - margin, x)) * 2) / 2;
         const sy = Math.round(Math.max(margin, Math.min(currentRoom.dimensions.width - margin, y)) * 2) / 2;

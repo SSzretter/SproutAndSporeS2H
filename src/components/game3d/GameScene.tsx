@@ -817,6 +817,7 @@ function buildWorldLabels(
 const isInGrowSpace = (item: Item) => item.category !== 'person' || !item.dutyStatus || item.dutyStatus === 'working';
 
 function SceneContent(props: GameSceneProps & { labels: WorldLabel[]; labelRegistry: LabelRegistry }) {
+  const __dbgScene = useThree(st => st.scene); (window as any).__dbgScene = __dbgScene; // TEMP-DEBUG
   const { room, houseShell, outside, simTime, doorways, hoveredId, buildPreview, playerRef, cameraYawRef, onHover, onClickItem, onClickTent, onClickDoor, onRightClickDoor, onClickWall, onClickStair, onClickFloor, onFloorHover, onRightClickItem, onRightClickTent, labels, labelRegistry } = props;
   const sel = props.selectedTarget;
   const selectedId = !sel ? null : sel.kind === 'item' ? sel.item.id : sel.kind === 'tent' ? sel.tent.id : null;

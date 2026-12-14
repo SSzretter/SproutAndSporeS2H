@@ -52,8 +52,63 @@ function distanceMeters(lat1: number, lon1: number, lat2: number, lon2: number):
   return Math.hypot(dx, dy);
 }
 
+/**
+ * Largest rectangle (sides along the building's own axes, angle `rad`) that fits inside the outline,
+ * found on a 0.25 m raster with the maximal-rectangle-in-histogram scan. Returns its two sides in metres.
+ */
+function largestInscribedRect(pts: { x: number; y: number }[], rad: number): { a: number; b: number } | null {
+  const cosA = Math.cos(rad);
+  const sinA = Math.sin(rad);
+  const uv = pts.map(p => ({ u: p.x * cosA + p.y * sinA, v: -p.x * sinA + p.y * cosA }));
+  const minU = Math.min(...uv.map(p => p.u));
+  const maxU = Math.max(...uv.map(p => p.u));
+  const minV = Math.min(...uv.map(p => p.v));
+  const maxV = Math.max(...uv.map(p => p.v));
+  const cell = Math.max(0.25, Math.max(maxU - minU, maxV - minV) / 240);
+  const cols = Math.ceil((maxU - minU) / cell);
+  const rows = Math.ceil((maxV - minV) / cell);
+  if (cols < 2 || rows < 2) return null;
+
+  const inside = (u: number, v: number) => {
+    let hit = false;
+    for (let i = 0, j = uv.length - 1; i < uv.length; j = i++) {
+      const a = uv[i];
+      const b = uv[j];
+      if (a.v > v !== b.v > v && u < ((b.u - a.u) * (v - a.v)) / (b.v - a.v) + a.u) hit = !hit;
+    }
+    return hit;
+  };
+
+  const heights = new Array<number>(cols).fill(0);
+  let best = 0;
+  let bestA = 0;
+  let bestB = 0;
+  for (let r = 0; r < rows; r++) {
+    const v = minV + (r + 0.5) * cell;
+    for (let c = 0; c < cols; c++) {
+      heights[c] = inside(minU + (c + 0.5) * cell, v) ? heights[c] + 1 : 0;
+    }
+    const stack: number[] = [];
+    for (let c = 0; c <= cols; c++) {
+      const h = c === cols ? 0 : heights[c];
+      while (stack.length && heights[stack[stack.length - 1]] >= h) {
+        const top = stack.pop()!;
+        const left = stack.length ? stack[stack.length - 1] + 1 : 0;
+        const area = heights[top] * (c - left);
+        if (area > best) {
+          best = area;
+          bestA = (c - left) * cell;
+          bestB = heights[top] * cell;
+        }
+      }
+      stack.push(c);
+    }
+  }
+  return best > 0 ? { a: bestA, b: bestB } : null;
+}
+
 /** Compute polygon centroid, area (sq ft), and minimum-area oriented bounding box length/width (ft) */
-function computeFootprintGeometry(ring: [number, number][]): {
+export function computeFootprintGeometry(ring: [number, number][]): {
   centerLat: number;
   centerLon: number;
   footprintLengthFt: number;
@@ -105,6 +160,7 @@ function computeFootprintGeometry(ring: [number, number][]): {
   let bestArea = Infinity;
   let bestSpanA = 10;
   let bestSpanB = 8;
+  let bestRad = 0;
 
   for (let deg = 0; deg < 90; deg += 1) {
     const rad = (deg * Math.PI) / 180;
@@ -129,18 +185,27 @@ function computeFootprintGeometry(ring: [number, number][]): {
       bestArea = boxArea;
       bestSpanA = Math.max(spanU, spanV);
       bestSpanB = Math.min(spanU, spanV);
+      bestRad = rad;
     }
   }
 
-  // For L-shaped, U-shaped, or garage-wing houses, the outer bounding rectangle
-  // significantly overstates actual floor area; scale down preserving aspect ratio
-  // so length × width closely reflects the polygon's real square footage.
+  // A near-rectangular building (fills >= 90% of its box) is its box. For an L, T or U shape, or a
+  // house with a garage wing, the box overstates the floor, so use the main body instead: the
+  // largest rectangle that fits inside the outline, when it holds most (75%+) of the floor. Its
+  // sides are real wall lengths. Only when no single rectangle dominates is the box scaled down
+  // to the real floor area, keeping its proportions.
   let effSpanA = bestSpanA;
   let effSpanB = bestSpanB;
-  if (areaSqM > 2 && Number.isFinite(bestArea) && bestArea > areaSqM * 1.12) {
-    const areaRatio = Math.sqrt(areaSqM / bestArea);
-    effSpanA = bestSpanA * areaRatio;
-    effSpanB = bestSpanB * areaRatio;
+  if (areaSqM > 2 && Number.isFinite(bestArea) && areaSqM < bestArea * 0.9) {
+    const main = largestInscribedRect(localMeters, bestRad);
+    if (main && main.a * main.b >= areaSqM * 0.75) {
+      effSpanA = Math.max(main.a, main.b);
+      effSpanB = Math.min(main.a, main.b);
+    } else {
+      const areaRatio = Math.sqrt(areaSqM / bestArea);
+      effSpanA = bestSpanA * areaRatio;
+      effSpanB = bestSpanB * areaRatio;
+    }
   }
 
   const M_TO_FT = 3.28084;

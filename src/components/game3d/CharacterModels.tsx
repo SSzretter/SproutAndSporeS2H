@@ -453,7 +453,7 @@ export function PlayerAvatar({ playerRef }: { playerRef: React.MutableRefObject<
     const moving = playerRef.current.isMoving && performance.now() - lastStep.current.at < 150;
     if (!moving) return { clip: 'Idle_Loop' as CharacterClip };
     return playerRef.current.running
-      ? { clip: 'Jog_Fwd_Loop' as CharacterClip, timeScale: 0.95 }
+      ? { clip: 'Jog_Fwd_Loop' as CharacterClip, timeScale: 1.25 }
       : { clip: 'Walk_Loop' as CharacterClip, timeScale: 1.05 };
   }, [playerRef]);
 

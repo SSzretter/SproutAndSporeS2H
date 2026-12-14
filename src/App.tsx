@@ -1750,7 +1750,8 @@ export default function App() {
                     referenceRoom: activeRoom,
                     targetLevel,
                     outside: state.outside,
-                    outdoorCo2Ppm: state.outside.co2Ppm
+                    outdoorCo2Ppm: state.outside.co2Ppm,
+                    rooms: currentRooms
                   });
                   handleAddRoom(newLevelRoom);
                 }}

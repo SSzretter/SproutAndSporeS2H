@@ -283,18 +283,39 @@ export function createOutdoorYardForProperty(params: {
   };
 }
 
+/**
+ * The floor a new level is built against: the biggest indoor room on the nearest existing level
+ * (the floor below a new upper floor, the floor above a new basement). Gardens and greenhouses
+ * never count. Falls back to `fallback`.
+ */
+export function pickFloorReferenceRoom(rooms: Room[], targetLevel: number, fallback: Room): Room {
+  const indoor = rooms.filter(r => r.environmentType !== 'outdoor_garden' && r.environmentType !== 'greenhouse');
+  if (indoor.length === 0) return fallback;
+  const distance = (r: Room) => Math.abs(getRoomFloorLevel(r) - targetLevel);
+  const nearest = Math.min(...indoor.map(distance));
+  return indoor
+    .filter(r => distance(r) === nearest)
+    .sort((a, b) => b.dimensions.length * b.dimensions.width - a.dimensions.length * a.dimensions.width)[0];
+}
+
 export function createFloorLevelRoom(params: {
   shell?: HouseShellSpec;
   referenceRoom: Room;
   targetLevel: number;
   outside: OutsideConditions;
   outdoorCo2Ppm?: number;
+  /** All the property's rooms: when given, the new floor copies the nearest existing indoor floor. */
+  rooms?: Room[];
 }): Room {
-  const { shell, referenceRoom, targetLevel, outside, outdoorCo2Ppm } = params;
+  const { targetLevel, outside, outdoorCo2Ppm } = params;
+  const referenceRoom = params.rooms ? pickFloorReferenceRoom(params.rooms, targetLevel, params.referenceRoom) : params.referenceRoom;
   const isBasement = targetLevel < 0;
   const isAttic = targetLevel >= 2;
-  const length = shell?.footprintLengthFt ?? referenceRoom.dimensions.length;
-  const width = shell?.footprintWidthFt ?? referenceRoom.dimensions.width;
+  // A new floor matches the floor it's built against (one open floor; add walls to divide it).
+  // The house footprint is only a fallback for a reference that isn't an indoor room.
+  const refIsIndoor = referenceRoom.environmentType !== 'outdoor_garden' && referenceRoom.environmentType !== 'greenhouse';
+  const length = refIsIndoor ? referenceRoom.dimensions.length : params.shell?.footprintLengthFt ?? referenceRoom.dimensions.length;
+  const width = refIsIndoor ? referenceRoom.dimensions.width : params.shell?.footprintWidthFt ?? referenceRoom.dimensions.width;
   const height = isBasement ? 8 : isAttic ? 7.5 : 9;
   const co2Baseline = outdoorCo2Ppm ?? outside.co2Ppm ?? referenceRoom.roomCo2BaselinePpm ?? 420;
   const isCold = outside.tempF < 64;

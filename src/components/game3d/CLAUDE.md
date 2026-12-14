@@ -87,3 +87,9 @@ The camera is `FollowCamera` (`FollowCamera.tsx`, tuning in `FOLLOW_CAM`), an ov
 - `KeyLight` (directional) and one `GrowLightSpot` per grow light (max 4) cast shadows. The Canvas uses `shadows="percentage"`: three r186 removed PCFSoftShadowMap.
 - `ShadowManager` renders shadow maps on demand (`autoUpdate = false`). Every 100 ms it flags meshes under an `isItem` or `castsShadow` (`CASTS_SHADOW_USER_DATA`) ancestor as casters, and re-renders the maps only when that set or the lights change. Wrap new non-item models in a `CASTS_SHADOW_USER_DATA` group if they should cast.
 - `ContactShadowDecal` is one baked canvas texture on the floor (soft blobs under floor items and tents, wall-base darkening). It re-bakes when the layout changes.
+
+**Build mode** (`GameWorld.tsx`, key 6; Escape leaves it):
+- Doors need a wall: a click within `DOOR_WALL_SNAP_FT` of a room or greenhouse perimeter wall, or on an interior wall. Outdoor gardens take none.
+- Stairs only go in indoor rooms. A stair travels to its `targetRoomId` first, else any indoor room on the next level, else it creates that level with `createFloorLevelRoom`, which copies the nearest existing indoor floor's size (one open floor; walls divide it).
+- The house exterior (`HouseShellExterior`) is only a perimeter foundation band and a fading roof around the room's own walls: no separate siding and no slab over the floor.
+- Held movement keys live in `keysPressedRef` (the key effect re-runs every sim tick), and steps scale by real elapsed time.

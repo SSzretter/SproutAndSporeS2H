@@ -174,11 +174,16 @@ export function FollowCamera({ playerRef, cameraYawRef, room, wheelBlockedRef, f
   });
 
   // Changing room (walking through a doorway) cuts straight to the new spot instead of sweeping through a wall.
+  // It also starts behind the cultivator at the default framing, as on first load.
   useEffect(() => {
-    rig.current.snap = true;
-    rig.current.pan.set(0, 0, 0);
+    const r = rig.current;
+    r.snap = true;
+    r.pan.set(0, 0, 0);
     setFocusRef.current(null);
-  }, [room.id]);
+    r.yawIn = r.yaw = playerRef.current.facing + Math.PI;
+    r.pitchIn = r.pitch = P.pitchDefault;
+    r.boost = 0;
+  }, [room.id, playerRef, P]);
 
   useEffect(() => {
     const el = gl.domElement;
@@ -307,6 +312,7 @@ export function FollowCamera({ playerRef, cameraYawRef, room, wheelBlockedRef, f
     const overview = !focus && r.distIn > P.roomClipMax;
     // Zooming out blends into an overview: the camera climbs to at least overviewPitch so it looks down over the tents.
     const ov = focus ? 0 : THREE.MathUtils.smoothstep(r.dist, P.roomClipMax * 0.7, P.roomClipMax * 1.3);
+    const basePitch = Math.max(r.pitch, ov * P.overviewPitch);
     const pitch = Math.min(P.pitchAbsMax, Math.max(r.pitch + r.boost, ov * P.overviewPitch));
     const sinY = Math.sin(r.yaw);
     const cosY = Math.cos(r.yaw);
@@ -328,7 +334,11 @@ export function FollowCamera({ playerRef, cameraYawRef, room, wheelBlockedRef, f
     r.cur = Math.max(0.6, Math.min(r.cur, hardFree));
 
     // Short of room behind: tilt up to look down over the obstacle (and back down when there's room again).
-    const shortfall = want > 0 ? THREE.MathUtils.clamp(1 - free / want, 0, 1) : 0;
+    // Room behind is measured at the untilted pitch: measured along the tilted ray, the ceiling cut it short,
+    // which tilted further, which hit the ceiling sooner, until the camera locked staring at the floor.
+    tmp.d.set(sinY * Math.cos(basePitch), Math.sin(basePitch), cosY * Math.cos(basePitch)).multiplyScalar(want);
+    const freeBehind = clearFraction(head, tmp.d, currentRoom, tents, P.margin, !overview) * want;
+    const shortfall = want > 0 ? THREE.MathUtils.clamp(1 - freeBehind / want, 0, 1) : 0;
     // (Square root: even a modest shortfall tilts up noticeably, which is what keeps the whole body in frame.)
     const boostGoal = overview ? 0 : Math.sqrt(shortfall) * P.boostMax;
     r.boost += (Math.min(boostGoal, Math.max(0, P.pitchAbsMax - r.pitch)) - r.boost) * (snap ? 1 : ease(P.boostRate, dt));
@@ -339,9 +349,11 @@ export function FollowCamera({ playerRef, cameraYawRef, room, wheelBlockedRef, f
     const keyWalking = p.isMoving && p.targetX === p.x && p.targetY === p.y;
     if (!focus && !overview && !snap && !keyWalking && shortfall > P.smartShortfall && nowS - r.lookedAt > P.smartIdle && nowS - r.smartAt > 0.25) {
       r.smartAt = nowS;
-      const need = Math.min(want, P.smartNeed);
+      // Look for a heading with room for the full distance (no tilt needed); the nearest one wins, else the
+      // clearest. Settling for just smartNeed left a big open room viewed tilted down at the floor.
+      const need = Math.max(want - P.margin * 2, P.smartNeed);
       const clearanceAt = (yaw: number) => {
-        tmp.d.set(Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch)).multiplyScalar(want);
+        tmp.d.set(Math.sin(yaw) * Math.cos(basePitch), Math.sin(basePitch), Math.cos(yaw) * Math.cos(basePitch)).multiplyScalar(want);
         return clearFraction(r.pivot, tmp.d, currentRoom, tents, P.margin, true) * want;
       };
       let best = r.yaw;

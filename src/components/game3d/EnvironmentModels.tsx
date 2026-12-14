@@ -213,18 +213,14 @@ function computeShellBounds(
   houseShell: HouseShellSpec,
   outsideDoorSide?: WallSide
 ): { shellL: number; shellW: number; minX: number; maxX: number; minZ: number; maxZ: number; cx: number; cz: number; side: WallSide } {
-  const shellL = Math.max(houseShell.footprintLengthFt, L + 1.5);
-  const shellW = Math.max(houseShell.footprintWidthFt, W + 1.5);
+  // The house's outline is the room's own walls. Drawing it at the full house footprint around a
+  // smaller room put a second set of outer walls (and roof) several feet out: a room within a room.
+  void houseShell;
+  const shellL = L + 0.2;
+  const shellW = W + 0.2;
   const side = outsideDoorSide || 'left';
-
-  let minX = (L - shellL) / 2;
-  let minZ = (W - shellW) / 2;
-  if (outsideDoorSide) {
-    if (side === 'left') minX = -0.75;
-    else if (side === 'right') minX = L + 0.75 - shellL;
-    else if (side === 'back') minZ = -0.75;
-    else minZ = W + 0.75 - shellW;
-  }
+  const minX = -0.1;
+  const minZ = -0.1;
   const maxX = minX + shellL;
   const maxZ = minZ + shellW;
   return {
@@ -264,8 +260,6 @@ function HouseShellExterior({
   const aboveGradeH = houseShell.stories === 2 ? Math.max(H + 0.8, 18.5) : Math.max(H + 0.8, 9.5);
   const baseBottomY = Math.min(0, groundY);
   const shellTopY = Math.max(H + 0.8, groundY + aboveGradeH);
-  const shellH = shellTopY - baseBottomY;
-  const shellCenterY = baseBottomY + shellH / 2;
 
   const roofMatRef = useRef<THREE.MeshStandardMaterial>(null);
   useFrame(({ camera }) => {
@@ -296,11 +290,21 @@ function HouseShellExterior({
 
   return (
     <group>
-      {/* Foundation Sill / Stem Wall Band at grade */}
-      <mesh position={[cx, groundY + 0.18, cz]} raycast={() => null}>
-        <boxGeometry args={[shellL + 0.6, 0.4, shellW + 0.6]} />
-        <meshStandardMaterial color="#44403c" roughness={0.95} />
-      </mesh>
+      {/* Foundation stem wall at grade: a band round the outside of the walls only. A solid slab here
+          covered the whole floor and hid the cultivator's feet. */}
+      {(
+        [
+          [cx, minZ - 0.15, shellL + 0.6, 0.3],
+          [cx, maxZ + 0.15, shellL + 0.6, 0.3],
+          [minX - 0.15, cz, 0.3, shellW],
+          [maxX + 0.15, cz, 0.3, shellW]
+        ] as Array<[number, number, number, number]>
+      ).map(([px, pz, sx, sz], idx) => (
+        <mesh key={`sill-${idx}`} position={[px, groundY + 0.18, pz]} raycast={() => null}>
+          <boxGeometry args={[sx, 0.4, sz]} />
+          <meshStandardMaterial color="#44403c" roughness={0.95} />
+        </mesh>
+      ))}
 
       {/* Opaque house subfloor deck at grade (or basement slab) so terrain never shows inside the shell */}
       <mesh rotation={[-Math.PI / 2, 0, 0]} position={[cx, isBasement ? -0.04 : groundY - 0.02, cz]} raycast={() => null}>
@@ -324,26 +328,8 @@ function HouseShellExterior({
         </mesh>
       )}
 
-      {/* Corner Trim Posts */}
-      {(
-        [
-          [minX, minZ],
-          [maxX, minZ],
-          [minX, maxZ],
-          [maxX, maxZ]
-        ] as Array<[number, number]>
-      ).map(([px, pz], idx) => (
-        <mesh key={idx} position={[px, shellCenterY, pz]} raycast={() => null}>
-          <boxGeometry args={[0.38, shellH, 0.38]} />
-          <meshStandardMaterial color={houseShell.trimColor} roughness={0.75} />
-        </mesh>
-      ))}
-
-      {/* Camera-Fading Exterior Siding Facades */}
-      <FadingWall center={[cx, shellCenterY, minZ]} width={shellL} height={shellH} normal={[0, -1]} color={houseShell.sidingColor} opacity={0.94} fadedOpacity={0.03} nonInteractive />
-      <FadingWall center={[cx, shellCenterY, maxZ]} width={shellL} height={shellH} normal={[0, 1]} color={houseShell.sidingColor} opacity={0.94} fadedOpacity={0.03} nonInteractive />
-      <FadingWall center={[minX, shellCenterY, cz]} width={shellW} height={shellH} normal={[-1, 0]} color={houseShell.sidingColor} opacity={0.94} fadedOpacity={0.03} nonInteractive />
-      <FadingWall center={[maxX, shellCenterY, cz]} width={shellW} height={shellH} normal={[1, 0]} color={houseShell.sidingColor} opacity={0.94} fadedOpacity={0.03} nonInteractive />
+      {/* No separate siding: the room's own walls are the house's outer walls. A second facade
+          just outside them read as a wall within a wall. */}
 
       {/* Camera-Fading Roof (scaled along X and Z so hip roof matches rectangular footprint) */}
       {isFlat ? (

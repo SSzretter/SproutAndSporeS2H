@@ -113,3 +113,5 @@ Room temperature, RH and CO2 are stored unrounded, because per-minute changes ar
 **Randomness:** anything in the tick that can change the simulation uses `tickRandom(simTime, id, purpose)` or `createRng(hashString(id))` from `rng.ts`, never `Math.random`, so `npm run sim` stays reproducible.
 
 **Checking a physics change:** run `npm run sim` (see `scripts/sim-check.mts`) instead of writing a throwaway script.
+
+**Houses from the World Map** (`overpassBuildings.ts`, `houseGenerator.ts`): a picked OSM building sets the house footprint. A near-rectangular outline uses its oriented box; an L/T/U shape or garage wing uses its main body (largest inscribed rectangle) when that holds 75%+ of the floor, else the box scaled to the real floor area. `generateHouseForLocation` makes one open room the size of that footprint: no interior walls or doors. In 3D the house siding hugs the room being shown (`computeShellBounds`), never the full footprint around a smaller room.
