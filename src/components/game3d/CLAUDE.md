@@ -92,4 +92,6 @@ The camera is `FollowCamera` (`FollowCamera.tsx`, tuning in `FOLLOW_CAM`), an ov
 - Doors need a wall: a click within `DOOR_WALL_SNAP_FT` of a room or greenhouse perimeter wall, or on an interior wall. Outdoor gardens take none.
 - Stairs only go in indoor rooms. A stair travels to its `targetRoomId` first, else any indoor room on the next level, else it creates that level with `createFloorLevelRoom`, which copies the nearest existing indoor floor's size (one open floor; walls divide it).
 - The house exterior (`HouseShellExterior`) is only a perimeter foundation band and a fading roof around the room's own walls: no separate siding and no slab over the floor.
-- Held movement keys live in `keysPressedRef` (the key effect re-runs every sim tick), and steps scale by real elapsed time.
+- Held movement keys live in `keysPressedRef` (the key effect re-runs every sim tick). The step function (`moveStepRef`) runs from `PlayerAvatar`'s frame callback, once per rendered frame, scaled by real elapsed time: walk ~4.3 ft/s, Shift run ~13 ft/s.
+
+**Character performance:** skinned meshes never raycast (`m.raycast = () => {}` in `QuaterniusCharacter`): three re-skins every vertex on the CPU per ray, and the occlusion scan plus hover made that a ~100 ms stall every few frames. An invisible box is the click / occlusion target. Each frame the character lifts so its lowest sole vertex rests on the floor (foot grounding).

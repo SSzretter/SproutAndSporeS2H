@@ -353,6 +353,10 @@ function QuaterniusCharacterInner({ heightFt, look, clip = 'Idle_Loop', getClip,
       const m = o as THREE.SkinnedMesh;
       if (!m.isSkinnedMesh) return;
       m.frustumCulled = false; // bind-pose bounds don't cover animated poses
+      // Never raycast the skinned meshes: three re-skins every vertex on the CPU per ray (~5 ms each), and the
+      // camera's occlusion scan plus pointer hover made that a ~100 ms stall every few frames. Clicks and
+      // occlusion use the invisible hit box below instead.
+      m.raycast = () => {};
       const mat = m.material as THREE.MeshStandardMaterial;
       if (mat.name === 'Skin') {
         uniforms.uSkinRef.value = skinReference(mat.map);
@@ -381,6 +385,27 @@ function QuaterniusCharacterInner({ heightFt, look, clip = 'Idle_Loop', getClip,
   }, [look, uniforms, hairMaterials, root]);
 
   const relaxRig = useMemo(() => makeRelaxRig(root), [root]);
+
+  // Foot grounding: the body vertices near the soles in bind pose. Each frame the lowest of them (as posed)
+  // sets a lift, so the standing foot rests on the floor. The relaxed idle stance straightens the legs and
+  // the walk clips dip slightly, which left the soles 0.5-1.3 inches under the floor.
+  const soles = useMemo(() => {
+    // The body is the biggest skinned mesh (eyes, brows and hair are small separate meshes)
+    let mesh: THREE.SkinnedMesh | null = null;
+    let most = 0;
+    root.traverse(o => {
+      const m = o as THREE.SkinnedMesh;
+      const n = m.isSkinnedMesh ? m.geometry.attributes.position.count : 0;
+      if (n > most) { most = n; mesh = m; }
+    });
+    if (!mesh) return null;
+    const pos = (mesh as THREE.SkinnedMesh).geometry.attributes.position as THREE.BufferAttribute;
+    const idx: number[] = [];
+    for (let i = 0; i < pos.count; i++) if (pos.getY(i) < 0.06) idx.push(i);
+    return { mesh: mesh as THREE.SkinnedMesh, idx };
+  }, [root]);
+  const groundRef = useRef<THREE.Group>(null);
+  const lift = useRef(0);
   const mixer = useMemo(() => new THREE.AnimationMixer(root), [root]);
   useEffect(() => () => { mixer.stopAllAction(); mixer.uncacheRoot(root); }, [mixer, root]);
   const current = useRef<{ name: CharacterClip; action: THREE.AnimationAction } | null>(null);
@@ -410,6 +435,7 @@ function QuaterniusCharacterInner({ heightFt, look, clip = 'Idle_Loop', getClip,
   const heldRef = useRef<THREE.Group>(null);
   const scaledRef = useRef<THREE.Group>(null);
   const tmp = useMemo(() => new THREE.Vector3(), []);
+  const floorTmp = useMemo(() => new THREE.Vector3(), []);
 
   useFrame((_, dt) => {
     if (getClip) {
@@ -429,6 +455,22 @@ function QuaterniusCharacterInner({ heightFt, look, clip = 'Idle_Loop', getClip,
       if (c.name === 'Idle_Loop') stance += w;
     }
     applyRelax(root, relaxRig, Math.min(1, hands), Math.min(1, stance));
+    // Ground the feet (skinning uses last frame's bone matrices: a one-frame lag nobody can see).
+    if (soles && groundRef.current?.parent && soles.idx.length) {
+      soles.mesh.updateMatrixWorld();
+      let minY = Infinity;
+      for (const i of soles.idx) {
+        soles.mesh.getVertexPosition(i, tmp);
+        soles.mesh.localToWorld(tmp);
+        if (tmp.y < minY) minY = tmp.y;
+      }
+      groundRef.current.parent.getWorldPosition(floorTmp);
+      // Height of the lowest sole above the floor without the current lift; only ever lift, never sink
+      const gap = minY - lift.current - floorTmp.y;
+      const want = Math.min(0.4, Math.max(0, -gap));
+      lift.current += (want - lift.current) * Math.min(1, dt * 20);
+      groundRef.current.position.y = lift.current;
+    }
     // Held items follow the hand's position but stay upright.
     if (heldRef.current && handBone && scaledRef.current?.parent) {
       handBone.getWorldPosition(tmp);
@@ -443,10 +485,14 @@ function QuaterniusCharacterInner({ heightFt, look, clip = 'Idle_Loop', getClip,
   const waistAnchor = useBoneAnchor(root, 'pelvis', waistPoint, ftPerM);
 
   return (
-    <group>
+    <group ref={groundRef}>
       <group ref={scaledRef} scale={ftPerM}>
         <primitive object={root} />
       </group>
+      <mesh position={[0, heightFt / 2, 0]}>
+        <boxGeometry args={[1.5, heightFt, 1.1]} />
+        <meshBasicMaterial visible={false} />
+      </mesh>
       {headwear && headAnchor && createPortal(<>{headwear(info.headRadiusM * ftPerM)}</>, headAnchor)}
       {waistwear && waistAnchor && createPortal(<>{waistwear}</>, waistAnchor)}
       {heldItem && <group ref={heldRef}>{heldItem}</group>}

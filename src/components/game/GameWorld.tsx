@@ -82,10 +82,10 @@ import {
   Check
 } from 'lucide-react';
 
-// Cultivator speeds per 1/60 s: an easy walk (~4.3 ft/s), or a jog (~9 ft/s) while Shift is held.
+// Cultivator speeds per 1/60 s: an easy walk (~4.3 ft/s), or a run (~13 ft/s) while Shift is held.
 // Steps scale by the real time since the last one, so dropped timer ticks don't slow the walk.
 const WALK_SPEED_FT_PER_TICK = 0.072;
-const JOG_SPEED_FT_PER_TICK = 0.15; // ~9 ft/s
+const JOG_SPEED_FT_PER_TICK = 0.22; // ~13 ft/s: a proper run (about 9 mph)
 const MOVE_TICK_MS = 1000 / 60;
 // How far (ft, beyond a crop's footprint edge) the cultivator can reach with E / Space
 const REACH_FT = 3;
@@ -222,6 +222,7 @@ export const GameWorld: React.FC<GameWorldProps> = ({
   // Player cultivator avatar state (room-floor feet), resumed from the saved position when it is in this room
   const initialRoom = (state.rooms && state.rooms.find(r => r.id === (state.activeRoomId || state.room.id))) || state.room;
   const keysPressedRef = useRef<Record<string, boolean>>({});
+  const moveStepRef = useRef<(() => void) | null>(null);
   const lastMoveAtRef = useRef(performance.now());
   const playerRef = useRef<PlayerState>((() => {
     const saved = state.playerPosition;
@@ -609,7 +610,10 @@ export const GameWorld: React.FC<GameWorldProps> = ({
     window.addEventListener('blur', handleBlur);
 
     // Continuous movement loop (room feet). WASD moves relative to the camera's view direction.
-    const moveInterval = setInterval(() => {
+    // Stepped from the 3D view's frame loop (PlayerAvatar), so each rendered frame moves the cultivator exactly
+    // once by the real time since the last frame. A separate 60 Hz timer drifted against the display's frames,
+    // which moved the cultivator in uneven hops (judder) on both walk and run.
+    moveStepRef.current = () => {
       const p = playerRef.current;
       const nowMs = performance.now();
       const ticks = Math.min(4, Math.max(0, (nowMs - lastMoveAtRef.current) / MOVE_TICK_MS));
@@ -704,13 +708,13 @@ export const GameWorld: React.FC<GameWorldProps> = ({
           }
         }
       }
-    }, 1000 / 60);
+    };
 
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('keyup', handleKeyUp);
       window.removeEventListener('blur', handleBlur);
-      clearInterval(moveInterval);
+      moveStepRef.current = null;
     };
   }, [currentRoom, inGameInspectorTarget, isInventoryOpen, activeTool, wallStart]);
 
@@ -2198,6 +2202,7 @@ export const GameWorld: React.FC<GameWorldProps> = ({
           buildPreview={buildPreview}
           floatingTexts={floatingTexts}
           playerRef={playerRef}
+          moveStepRef={moveStepRef}
           cameraYawRef={cameraYawRef}
           onHover={handleSceneHover}
           onClickItem={handleSceneClickItem}

@@ -60,6 +60,8 @@ interface GameSceneProps {
   buildPreview?: BuildPreview | null;
   floatingTexts: FloatingText[];
   playerRef: React.MutableRefObject<PlayerState>;
+  /** Moves the cultivator one frame; called first thing in the player's frame callback. */
+  moveStepRef?: React.MutableRefObject<(() => void) | null>;
   cameraYawRef: React.MutableRefObject<number>;
   onHover: (target: HoverTarget | null) => void;
   onClickItem: (item: Item, tentId: string | undefined, worldPos: Vec3, hitPoint?: Vec3) => void;
@@ -817,7 +819,6 @@ function buildWorldLabels(
 const isInGrowSpace = (item: Item) => item.category !== 'person' || !item.dutyStatus || item.dutyStatus === 'working';
 
 function SceneContent(props: GameSceneProps & { labels: WorldLabel[]; labelRegistry: LabelRegistry }) {
-  const __dbgScene = useThree(st => st.scene); (window as any).__dbgScene = __dbgScene; // TEMP-DEBUG
   const { room, houseShell, outside, simTime, doorways, hoveredId, buildPreview, playerRef, cameraYawRef, onHover, onClickItem, onClickTent, onClickDoor, onRightClickDoor, onClickWall, onClickStair, onClickFloor, onFloorHover, onRightClickItem, onRightClickTent, labels, labelRegistry } = props;
   const sel = props.selectedTarget;
   const selectedId = !sel ? null : sel.kind === 'item' ? sel.item.id : sel.kind === 'tent' ? sel.tent.id : null;
@@ -916,7 +917,7 @@ function SceneContent(props: GameSceneProps & { labels: WorldLabel[]; labelRegis
       })}
       {/* isPlayer: the occlusion fader hides the cultivator when it blocks the view of a focused object */}
       <group userData={{ ...CASTS_SHADOW_USER_DATA, isPlayer: true }}>
-        <PlayerAvatar playerRef={playerRef} />
+        <PlayerAvatar playerRef={playerRef} moveStepRef={props.moveStepRef} />
       </group>
       <LabelProjector labels={labels} registry={labelRegistry} />
     </>

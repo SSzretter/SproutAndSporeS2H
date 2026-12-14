@@ -431,13 +431,15 @@ const PLAYER_LOOK = {
   longSleeves: false,
 };
 
-export function PlayerAvatar({ playerRef }: { playerRef: React.MutableRefObject<PlayerState> }) {
+export function PlayerAvatar({ playerRef, moveStepRef }: { playerRef: React.MutableRefObject<PlayerState>; moveStepRef?: React.MutableRefObject<(() => void) | null> }) {
   const groupRef = useRef<THREE.Group>(null);
   // walkFrame advances on every step the movement loop takes; "no step for 150 ms" means standing still
   // (isMoving can stay true after a key is released).
   const lastStep = useRef({ frame: 0, at: 0 });
 
+  // Runs before the camera's frame callback (priority -1), so the camera follows this frame's position.
   useFrame(() => {
+    moveStepRef?.current?.();
     const p = playerRef.current;
     if (p.walkFrame !== lastStep.current.frame) lastStep.current = { frame: p.walkFrame, at: performance.now() };
     if (!groupRef.current) return;
@@ -447,13 +449,13 @@ export function PlayerAvatar({ playerRef }: { playerRef: React.MutableRefObject<
     let diff = p.facing - current;
     diff = Math.atan2(Math.sin(diff), Math.cos(diff));
     groupRef.current.rotation.y = current + diff * 0.25;
-  });
+  }, -1);
 
   const getClip = useMemo(() => () => {
     const moving = playerRef.current.isMoving && performance.now() - lastStep.current.at < 150;
     if (!moving) return { clip: 'Idle_Loop' as CharacterClip };
     return playerRef.current.running
-      ? { clip: 'Jog_Fwd_Loop' as CharacterClip, timeScale: 1.25 }
+      ? { clip: 'Jog_Fwd_Loop' as CharacterClip, timeScale: 1.6 }
       : { clip: 'Walk_Loop' as CharacterClip, timeScale: 1.05 };
   }, [playerRef]);
 
