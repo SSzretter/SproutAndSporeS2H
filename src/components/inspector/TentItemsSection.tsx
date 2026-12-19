@@ -329,6 +329,42 @@ export const TentItemsSection: React.FC<TentSectionProps & Pick<TentLocals, 'fil
                   </div>
                 </div>
               );
+            } else if (item.category === 'prop') {
+              return (
+                <div
+                  key={item.id}
+                  onClick={() => onSelectItem(item.id, currentTent?.id)}
+                  className="p-3.5 rounded-xl bg-zinc-950/70 border border-zinc-800 hover:border-zinc-700 hover:bg-zinc-900 transition-all cursor-pointer flex flex-col justify-between group"
+                >
+                  <div>
+                    <div className="flex items-center justify-between mb-2">
+                      <span className="text-xs font-bold text-zinc-200 group-hover:text-emerald-300">
+                        {item.name}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setQuickItemToDelete({ id: item.id, name: item.name, kind: 'item', parentTentId: currentTent?.id });
+                        }}
+                        className="p-1 rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-rose-950/60 transition-colors"
+                        title={`Remove ${item.name}`}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                    <div className="text-[11px] text-zinc-400 mb-2 capitalize">
+                      {item.propType.replace(/_/g, ' ')}
+                    </div>
+                  </div>
+                  <div className="mt-3 pt-2 border-t border-zinc-850 flex items-center justify-between text-[11px] text-zinc-400">
+                    <span className="font-mono">{item.dimensions.length}′ × {item.dimensions.width}′ × {item.dimensions.height}′</span>
+                    <span className="text-zinc-400 group-hover:text-zinc-200 group-hover:translate-x-0.5 transition-transform flex items-center gap-1 font-medium">
+                      Inspect <ChevronRight className="w-3 h-3" />
+                    </span>
+                  </div>
+                </div>
+              );
             } else {
               return (
                 <div

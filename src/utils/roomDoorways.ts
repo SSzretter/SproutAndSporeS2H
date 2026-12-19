@@ -237,6 +237,65 @@ export function removeDoorFromRoom(room: Room, doorId: string, side?: WallSide):
 }
 
 /**
+ * Updates an existing door's wall, offset, label, or target destination.
+ * If editing a legacy door link, promotes it into `placedDoors` and removes the legacy entry.
+ */
+export function updateDoorInRoom(
+  room: Room,
+  doorId: string,
+  patch: Partial<Pick<PlacedDoor, 'wall' | 'offsetFt' | 'targetType' | 'targetRoomId' | 'label'>>,
+  legacySide?: WallSide
+): { updatedRoom: Room; newDoorId: string } {
+  const existingPlaced = room.placedDoors || [];
+  const match = existingPlaced.find(d => d.id === doorId);
+  if (match) {
+    const wall = patch.wall ?? match.wall;
+    const rawOffset = patch.offsetFt ?? match.offsetFt;
+    const offsetFt = clampDoorOffsetFt(room, wall, rawOffset);
+    const updated: PlacedDoor = {
+      ...match,
+      ...patch,
+      wall,
+      offsetFt,
+      targetRoomId: (patch.targetType ?? match.targetType) === 'outside' ? undefined : (patch.targetRoomId ?? match.targetRoomId)
+    };
+    return {
+      updatedRoom: {
+        ...room,
+        placedDoors: existingPlaced.map(d => (d.id === doorId ? updated : d))
+      },
+      newDoorId: doorId
+    };
+  }
+
+  // Promote a legacy wall link into an explicit PlacedDoor
+  const nextDoors = { ...(room.doors || {}) };
+  const prevTargetId = legacySide ? nextDoors[legacySide] : undefined;
+  if (legacySide && doorId.startsWith('legacy-')) {
+    delete nextDoors[legacySide];
+  }
+  const wall = patch.wall ?? legacySide ?? 'left';
+  const rawOffset = patch.offsetFt ?? getWallLengthFt(room, wall) / 2;
+  const targetType = patch.targetType ?? (prevTargetId && prevTargetId !== OUTSIDE_DOOR_ID ? 'room' : 'outside');
+  const promoted: PlacedDoor = {
+    id: `door-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    wall,
+    offsetFt: clampDoorOffsetFt(room, wall, rawOffset),
+    targetType,
+    targetRoomId: targetType === 'outside' ? undefined : (patch.targetRoomId ?? prevTargetId),
+    label: patch.label
+  };
+  return {
+    updatedRoom: {
+      ...room,
+      doors: nextDoors,
+      placedDoors: [...existingPlaced, promoted]
+    },
+    newDoorId: promoted.id
+  };
+}
+
+/**
  * Connects two rooms through a specified wall on the source room,
  * and the opposite wall on the target room.
  */

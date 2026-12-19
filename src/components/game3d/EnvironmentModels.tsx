@@ -1,4 +1,4 @@
-import React, { useRef } from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 import { useFrame, ThreeEvent } from '@react-three/fiber';
 import { Grid } from '@react-three/drei';
 import * as THREE from 'three';
@@ -25,7 +25,10 @@ function FadingWall({
   metalness = 0,
   fadedOpacity = 0.04,
   surface,
-  nonInteractive = false
+  nonInteractive = false,
+  playerRef,
+  roomBounds,
+  cutouts = [],
 }: {
   center: Vec3;
   width: number;
@@ -37,6 +40,10 @@ function FadingWall({
   fadedOpacity?: number;
   surface?: SurfaceKind; // textured finish; `color` is used without one
   nonInteractive?: boolean;
+  playerRef?: React.MutableRefObject<{ x: number; y: number }>;
+  roomBounds?: { L: number; W: number };
+  /** Doorway cutouts in local wall coordinates (offset from wall center). */
+  cutouts?: Array<{ offset: number; width: number; height: number }>;
 }) {
   const maps = useSurfaceMaps(surface, width, height);
   const matRef = useRef<THREE.MeshStandardMaterial>(null);
@@ -45,8 +52,62 @@ function FadingWall({
   const initialized = useRef(false);
   const rotationY = Math.atan2(normal[0], normal[1]);
 
+  const cutoutKey = cutouts.map(c => `${c.offset.toFixed(2)}:${c.width.toFixed(2)}:${c.height.toFixed(2)}`).join('|');
+  const wallGeo = useMemo(() => {
+    if (cutouts.length === 0) return null;
+    const hw = width / 2;
+    const hh = height / 2;
+    const shape = new THREE.Shape();
+    shape.moveTo(-hw, -hh);
+    shape.lineTo(hw, -hh);
+    shape.lineTo(hw, hh);
+    shape.lineTo(-hw, hh);
+    shape.closePath();
+
+    for (const c of cutouts) {
+      const x0 = Math.max(-hw + 0.05, c.offset - c.width / 2);
+      const x1 = Math.min(hw - 0.05, c.offset + c.width / 2);
+      const y1 = Math.min(hh - 0.05, -hh + c.height);
+      if (x1 <= x0 + 0.1) continue;
+      const hole = new THREE.Path();
+      hole.moveTo(x0, -hh);
+      hole.lineTo(x1, -hh);
+      hole.lineTo(x1, y1);
+      hole.lineTo(x0, y1);
+      hole.closePath();
+      shape.holes.push(hole);
+    }
+
+    const geo = new THREE.ShapeGeometry(shape);
+    // Normalize UVs to [0..1] across the wall so surface textures match planeGeometry
+    const pos = geo.attributes.position as THREE.BufferAttribute;
+    const uv = geo.attributes.uv as THREE.BufferAttribute;
+    for (let i = 0; i < pos.count; i++) {
+      uv.setXY(i, (pos.getX(i) + hw) / width, (pos.getY(i) + hh) / height);
+    }
+    uv.needsUpdate = true;
+    return geo;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [width, height, cutoutKey]);
+
+  useEffect(() => () => { wallGeo?.dispose(); }, [wallGeo]);
+
   useFrame(({ camera }) => {
     if (!matRef.current || !meshRef.current) return;
+    const p = playerRef?.current;
+    const playerOutside = !!(
+      p &&
+      roomBounds &&
+      (p.x < -0.1 || p.x > roomBounds.L + 0.1 || p.y < -0.1 || p.y > roomBounds.W + 0.1)
+    );
+    // Keep exterior building walls solid while walking around outside the building
+    if (playerOutside) {
+      const target = opacity;
+      matRef.current.opacity = initialized.current ? matRef.current.opacity + (target - matRef.current.opacity) * 0.15 : target;
+      initialized.current = true;
+      matRef.current.depthWrite = matRef.current.opacity > 0.9;
+      return;
+    }
     meshRef.current.getWorldPosition(worldCenter.current);
     const toCamX = camera.position.x - worldCenter.current.x;
     const toCamZ = camera.position.z - worldCenter.current.z;
@@ -63,9 +124,10 @@ function FadingWall({
       ref={meshRef}
       position={center}
       rotation={[0, rotationY, 0]}
+      geometry={wallGeo || undefined}
       raycast={nonInteractive ? () => null : undefined}
     >
-      <planeGeometry args={[width, height]} />
+      {!wallGeo && <planeGeometry args={[width, height]} />}
       <meshStandardMaterial
         ref={matRef}
         color={maps ? maps.color : color}
@@ -84,15 +146,44 @@ function FadingWall({
   );
 }
 
-function Walls({ length, width, height, color, opacity, metalness, surface }: { length: number; width: number; height: number; color: string; opacity: number; metalness?: number; surface?: SurfaceKind }) {
+function Walls({
+  length,
+  width,
+  height,
+  color,
+  opacity,
+  metalness,
+  surface,
+  playerRef,
+  solidWhenOutside = false,
+  doorOpenings = [],
+}: {
+  length: number;
+  width: number;
+  height: number;
+  color: string;
+  opacity: number;
+  metalness?: number;
+  surface?: SurfaceKind;
+  playerRef?: React.MutableRefObject<{ x: number; y: number }>;
+  solidWhenOutside?: boolean;
+  doorOpenings?: Array<{ side: WallSide; x: number; y: number }>;
+}) {
   const h = height / 2;
-  const common = { height, color, opacity, metalness, surface };
+  const roomBounds = solidWhenOutside ? { L: length, W: width } : undefined;
+  const common = { height, color, opacity, metalness, surface, playerRef, roomBounds };
+  const CUT_W = 3.05;
+  const CUT_H = 7.05;
+  const backCutouts = doorOpenings.filter(d => d.side === 'back').map(d => ({ offset: length / 2 - d.x, width: CUT_W, height: CUT_H }));
+  const frontCutouts = doorOpenings.filter(d => d.side === 'front').map(d => ({ offset: d.x - length / 2, width: CUT_W, height: CUT_H }));
+  const leftCutouts = doorOpenings.filter(d => d.side === 'left').map(d => ({ offset: d.y - width / 2, width: CUT_W, height: CUT_H }));
+  const rightCutouts = doorOpenings.filter(d => d.side === 'right').map(d => ({ offset: width / 2 - d.y, width: CUT_W, height: CUT_H }));
   return (
     <>
-      <FadingWall center={[length / 2, h, 0]} width={length} normal={[0, -1]} {...common} />
-      <FadingWall center={[length / 2, h, width]} width={length} normal={[0, 1]} {...common} />
-      <FadingWall center={[0, h, width / 2]} width={width} normal={[-1, 0]} {...common} />
-      <FadingWall center={[length, h, width / 2]} width={width} normal={[1, 0]} {...common} />
+      <FadingWall center={[length / 2, h, 0]} width={length} normal={[0, -1]} cutouts={backCutouts} {...common} />
+      <FadingWall center={[length / 2, h, width]} width={length} normal={[0, 1]} cutouts={frontCutouts} {...common} />
+      <FadingWall center={[0, h, width / 2]} width={width} normal={[-1, 0]} cutouts={leftCutouts} {...common} />
+      <FadingWall center={[length, h, width / 2]} width={width} normal={[1, 0]} cutouts={rightCutouts} {...common} />
     </>
   );
 }
@@ -242,36 +333,41 @@ function HouseShellExterior({
   H,
   houseShell,
   outsideDoorSide,
+  exteriorDoors = [],
   groundY = 0,
   isBasement = false,
-  bounds
+  bounds,
+  playerRef,
 }: {
   L: number;
   W: number;
   H: number;
   houseShell: HouseShellSpec;
   outsideDoorSide?: WallSide;
+  exteriorDoors?: Array<{ side: WallSide; x: number; y: number }>;
   groundY?: number;
   isBasement?: boolean;
   bounds?: ReturnType<typeof computeShellBounds>;
+  playerRef?: React.MutableRefObject<{ x: number; y: number }>;
 }) {
-  const { shellL, shellW, minX, maxX, minZ, maxZ, cx, cz, side } =
+  const { shellL, shellW, minX, maxX, minZ, maxZ, cx, cz } =
     bounds || computeShellBounds(L, W, houseShell, outsideDoorSide);
   const aboveGradeH = houseShell.stories === 2 ? Math.max(H + 0.8, 18.5) : Math.max(H + 0.8, 9.5);
-  const baseBottomY = Math.min(0, groundY);
   const shellTopY = Math.max(H + 0.8, groundY + aboveGradeH);
 
   const roofMatRef = useRef<THREE.MeshStandardMaterial>(null);
   useFrame(({ camera }) => {
     if (!roofMatRef.current) return;
-    // Fade the roof out when inside or looking from above so rooms stay visible
+    const p = playerRef?.current;
+    const playerOutside = !!(p && (p.x < -0.1 || p.x > L + 0.1 || p.y < -0.1 || p.y > W + 0.1));
+    // Fade the roof out when inside or looking from high above; keep it solid when walking outside
     const insideFootprint =
       camera.position.x > minX - 2 &&
       camera.position.x < maxX + 2 &&
       camera.position.z > minZ - 2 &&
       camera.position.z < maxZ + 2;
-    const lookingDown = camera.position.y > H + 1.5;
-    const target = insideFootprint || lookingDown ? 0.04 : 0.92;
+    const lookingDown = camera.position.y > H + (playerOutside ? 10 : 1.5);
+    const target = !playerOutside || insideFootprint || lookingDown ? 0.04 : 0.96;
     roofMatRef.current.opacity += (target - roofMatRef.current.opacity) * 0.16;
     roofMatRef.current.depthWrite = roofMatRef.current.opacity > 0.85;
   });
@@ -279,14 +375,17 @@ function HouseShellExterior({
   const isFlat = houseShell.style === 'adobe' || houseShell.style === 'townhouse';
   const roofH = isFlat ? 1.1 : Math.max(3.2, Math.min(7.5, shellW * houseShell.roofPitch * 0.45));
 
-  // Entry porch coordinates aligned right outside the exterior doorway (only when an outside door exists)
-  const porchPos: Vec3 =
-    side === 'left' ? [minX - 2.2, groundY + 0.2, W / 2]
-      : side === 'right' ? [maxX + 2.2, groundY + 0.2, W / 2]
-      : side === 'back' ? [L / 2, groundY + 0.2, minZ - 2.2]
-      : [L / 2, groundY + 0.2, maxZ + 2.2];
-  const porchArgs: [number, number, number] =
-    side === 'left' || side === 'right' ? [4.4, 0.45, 7.5] : [7.5, 0.45, 4.4];
+  // Entry stoops placed directly underneath EVERY exterior doorway so outside matches inside 1:1
+  const stoops = exteriorDoors.map((d, idx) => {
+    const pos: Vec3 =
+      d.side === 'left' ? [minX - 1.8, groundY + 0.16, d.y]
+        : d.side === 'right' ? [maxX + 1.8, groundY + 0.16, d.y]
+        : d.side === 'back' ? [d.x, groundY + 0.16, minZ - 1.8]
+        : [d.x, groundY + 0.16, maxZ + 1.8];
+    const args: [number, number, number] =
+      d.side === 'left' || d.side === 'right' ? [3.6, 0.32, 4.6] : [4.6, 0.32, 3.6];
+    return { key: `stoop-${idx}`, pos, args };
+  });
 
   return (
     <group>
@@ -320,13 +419,13 @@ function HouseShellExterior({
         </mesh>
       )}
 
-      {/* Exterior Entry Porch Platform (only rendered once an exterior door is placed) */}
-      {outsideDoorSide && (
-        <mesh position={porchPos} raycast={() => null}>
-          <boxGeometry args={porchArgs} />
+      {/* Exterior Entry Stoops aligned directly to EVERY placed exterior door */}
+      {stoops.map(st => (
+        <mesh key={st.key} position={st.pos} raycast={() => null}>
+          <boxGeometry args={st.args} />
           <meshStandardMaterial color="#78716c" roughness={0.92} />
         </mesh>
-      )}
+      ))}
 
       {/* No separate siding: the room's own walls are the house's outer walls. A second facade
           just outside them read as a wall within a wall. */}
@@ -384,16 +483,22 @@ export function RoomModel({
   onFloorClick,
   onFloorHover,
   doorSides = [],
+  doorOpenings = [],
+  exteriorDoors = [],
   outsideDoorSide,
-  houseShell
+  houseShell,
+  playerRef,
 }: {
   room: Room;
   onFloorClick: (e: ThreeEvent<MouseEvent>) => void;
   onFloorHover?: (e: ThreeEvent<PointerEvent>) => void;
   doorSides?: WallSide[];
+  doorOpenings?: Array<{ side: WallSide; x: number; y: number }>;
+  exteriorDoors?: Array<{ side: WallSide; x: number; y: number }>;
   outsideDoorSide?: WallSide;
   houseShell?: HouseShellSpec;
   outside?: OutsideConditions;
+  playerRef?: React.MutableRefObject<{ x: number; y: number }>;
 }) {
   const { length: L, width: W, height: H } = room.dimensions;
   const isOutdoor = room.environmentType === 'outdoor_garden';
@@ -429,6 +534,8 @@ export function RoomModel({
             outsideDoorSide={outsideDoorSide}
             groundY={groundY}
             shellBounds={shellBounds}
+            onGroundClick={onFloorClick}
+            onGroundHover={onFloorHover}
           />
           {!isGreenhouse && houseShell && (
             <HouseShellExterior
@@ -437,9 +544,11 @@ export function RoomModel({
               H={H}
               houseShell={houseShell}
               outsideDoorSide={outsideDoorSide}
+              exteriorDoors={exteriorDoors}
               groundY={groundY}
               isBasement={isBasement}
               bounds={shellBounds}
+              playerRef={playerRef}
             />
           )}
         </>
@@ -461,10 +570,8 @@ export function RoomModel({
         infiniteGrid={false}
       />
 
-      {isOutdoor ? (
-        <GardenFence L={L} W={W} doorSides={doorSides} />
-      ) : isGreenhouse ? (
-        <Walls length={L} width={W} height={H} color="#e0f2fe" opacity={0.18} />
+      {isOutdoor ? null : isGreenhouse ? (
+        <Walls length={L} width={W} height={H} color="#e0f2fe" opacity={0.18} playerRef={playerRef} solidWhenOutside doorOpenings={doorOpenings} />
       ) : (
         <>
           <Walls
@@ -474,6 +581,9 @@ export function RoomModel({
             color={isBasement ? '#52525b' : '#3f3f46'}
             opacity={1}
             surface={surfaces.wall}
+            playerRef={playerRef}
+            solidWhenOutside
+            doorOpenings={doorOpenings}
           />
           {isBasement && <BasementWindows L={L} W={W} H={H} />}
           <RoomFixtures room={room} doorSides={doorSides} />
@@ -501,7 +611,9 @@ import { Doorway, OUTSIDE_DOOR_ID } from '../../utils/roomDoorways';
 export function DoorwayModel({
   door,
   room,
+  playerRef,
   highlighted = false,
+  selected = false,
   isPreview = false,
   onClick,
   onRightClick,
@@ -509,7 +621,9 @@ export function DoorwayModel({
 }: {
   door: Doorway;
   room: Room;
+  playerRef?: React.MutableRefObject<{ x: number; y: number }>;
   highlighted?: boolean;
+  selected?: boolean;
   isPreview?: boolean;
   onClick?: (door: Doorway) => void;
   onRightClick?: (door: Doorway) => void;
@@ -520,71 +634,86 @@ export function DoorwayModel({
   const isOutside = door.roomId === OUTSIDE_DOOR_ID || !!door.isExterior;
   const isShutter = isOutside && /garage|workshop|shed|barn|warehouse/i.test(room.name);
   const coords = getDoorFloorCoords(door, room);
+  const activeGlow = selected || highlighted;
+
+  const hingeRef = useRef<THREE.Group>(null);
+  const shutterRef = useRef<THREE.Group>(null);
+  const openAmtRef = useRef(0);
+  const swingSignRef = useRef(1); // 1 = swing outward (-Z), -1 = swing inward (+Z)
+  const wasOpenRef = useRef(false);
 
   let position: Vec3;
   let rotation: [number, number, number];
 
   if (door.side === 'left') {
-    position = [0.04, 0, coords.y];
+    position = [0.0, 0, coords.y];
     rotation = [0, Math.PI / 2, 0];
   } else if (door.side === 'right') {
-    position = [L - 0.04, 0, coords.y];
+    position = [L, 0, coords.y];
     rotation = [0, -Math.PI / 2, 0];
   } else if (door.side === 'back') {
-    position = [coords.x, 0, 0.04];
+    position = [coords.x, 0, 0.0];
     rotation = [0, 0, 0];
   } else {
-    position = [coords.x, 0, W - 0.04];
+    position = [coords.x, 0, W];
     rotation = [0, Math.PI, 0];
   }
 
-  return (
-    <group position={position} rotation={rotation}>
-      {/* Outer Door Frame */}
-      <mesh position={[0, 3.5, 0]} raycast={isPreview ? () => null : undefined}>
-        <boxGeometry args={[3.4, 7.2, 0.22]} />
-        <meshStandardMaterial 
-          color={isPreview ? '#34d399' : highlighted ? '#fbbf24' : isAdd ? '#064e3b' : '#3f3f46'} 
-          emissive={isPreview ? '#10b981' : highlighted ? '#d97706' : isAdd ? '#047857' : '#000000'}
-          emissiveIntensity={isPreview ? 0.5 : highlighted ? 0.45 : isAdd ? 0.25 : 0}
-          transparent={isPreview}
-          opacity={isPreview ? 0.55 : 1}
-          roughness={0.6} 
-        />
-      </mesh>
+  useFrame((_, rawDt) => {
+    if (isPreview || isAdd || !playerRef?.current) return;
+    const p = playerRef.current;
+    // Transform player world position into door local coordinates (local +Z = inside room, -Z = outside)
+    let localX = 0;
+    let localZ = 0;
+    if (door.side === 'back') {
+      localX = p.x - coords.x;
+      localZ = p.y;
+    } else if (door.side === 'front') {
+      localX = -(p.x - coords.x);
+      localZ = -(p.y - W);
+    } else if (door.side === 'left') {
+      localX = -(p.y - coords.y);
+      localZ = p.x;
+    } else {
+      localX = p.y - coords.y;
+      localZ = -(p.x - L);
+    }
 
-      {/* Door Panel (Interactive Click Target) */}
-      <mesh
-        position={[0, 3.5, 0.02]}
-        raycast={isPreview ? () => null : undefined}
-        onClick={onClick ? (e => { if (e.delta > 5) return; e.stopPropagation(); onClick(door); }) : undefined}
-        onContextMenu={onRightClick ? (e => { e.nativeEvent.preventDefault(); if (e.delta > 5) return; e.stopPropagation(); onRightClick(door); }) : undefined}
-        onPointerOver={onHover ? (e => { e.stopPropagation(); onHover(door, e); }) : undefined}
-        onPointerOut={onHover ? (() => onHover(null)) : undefined}
-      >
-        <boxGeometry args={[3.0, 7.0, 0.16]} />
-        <meshStandardMaterial 
-          color={isPreview ? '#6ee7b7' : isAdd ? '#047857' : isShutter ? '#52525b' : isOutside ? '#e7e5e4' : '#991b1b'} 
-          emissive={isPreview ? '#34d399' : highlighted ? '#fbbf24' : isAdd ? '#10b981' : isOutside ? '#000000' : '#7f1d1d'} 
-          emissiveIntensity={isPreview ? 0.35 : highlighted ? 0.3 : isAdd ? 0.35 : isOutside ? 0 : 0.18} 
-          transparent={isPreview}
-          opacity={isPreview ? 0.45 : 1}
-          roughness={0.5} 
-        />
-        {isShutter && (
-          // Child of the click target, so clicks on the shutter open the door too
-          <group position={[0, -3.5, 0.09]}>
-            <AssetSlot fallback={null}>
-              <RollerShutter width={3.0} height={7.0} />
-            </AssetSlot>
-          </group>
-        )}
-      </mesh>
+    const shouldOpen = Math.abs(localX) < 2.6 && Math.abs(localZ) < 4.5;
+    if (shouldOpen && !wasOpenRef.current) {
+      // Latch swing direction so the door opens away from the approaching player without flipping mid-walk
+      swingSignRef.current = localZ >= 0 ? 1 : -1;
+    }
+    wasOpenRef.current = shouldOpen;
 
-      {/* Visual Door Styling Details */}
+    const dt = Math.min(rawDt, 0.1);
+    const target = shouldOpen ? 1 : 0;
+    openAmtRef.current += (target - openAmtRef.current) * (1 - Math.exp(-8.5 * dt));
+    if (Math.abs(openAmtRef.current - target) < 0.002) openAmtRef.current = target;
+
+    if (isShutter && shutterRef.current) {
+      shutterRef.current.position.y = openAmtRef.current * 6.5;
+    } else if (hingeRef.current) {
+      hingeRef.current.rotation.y = openAmtRef.current * swingSignRef.current * 1.72;
+    }
+  });
+
+  const frameColor = isPreview ? '#34d399' : selected ? '#f59e0b' : highlighted ? '#fbbf24' : isAdd ? '#064e3b' : '#3f3f46';
+  const frameEmissive = isPreview ? '#10b981' : selected ? '#f59e0b' : highlighted ? '#d97706' : isAdd ? '#047857' : '#000000';
+  const frameEmissiveIntensity = isPreview ? 0.5 : selected ? 0.65 : highlighted ? 0.4 : isAdd ? 0.25 : 0;
+  const frameMatProps = {
+    color: frameColor,
+    emissive: frameEmissive,
+    emissiveIntensity: frameEmissiveIntensity,
+    transparent: isPreview,
+    opacity: isPreview ? 0.55 : 1,
+    roughness: 0.6,
+  };
+
+  const renderDoorFaceDetails = (zOffset: number, flipY: boolean) => (
+    <group position={[0, 0, zOffset]} rotation={[0, flipY ? Math.PI : 0, 0]} raycast={() => null}>
       {isAdd ? (
-        // Glowing Add Room portal sign (+)
-        <group position={[0, 3.8, 0.11]}>
+        <group position={[0, 3.8, 0]}>
           <mesh>
             <boxGeometry args={[0.28, 1.2, 0.05]} />
             <meshStandardMaterial color="#6ee7b7" emissive="#34d399" emissiveIntensity={0.8} />
@@ -595,8 +724,7 @@ export function DoorwayModel({
           </mesh>
         </group>
       ) : isShutter ? null : isOutside ? (
-        // White exterior door with a daylight window and a brass handle
-        <group position={[0, 0, 0.11]}>
+        <>
           <mesh position={[0, 5.2, 0]}>
             <boxGeometry args={[2.0, 1.8, 0.04]} />
             <meshStandardMaterial color="#bae6fd" emissive="#7dd3fc" emissiveIntensity={0.35} roughness={0.1} metalness={0.2} />
@@ -609,10 +737,9 @@ export function DoorwayModel({
             <cylinderGeometry args={[0.06, 0.06, 0.38, 8]} />
             <meshStandardMaterial color="#fbbf24" metalness={0.8} roughness={0.2} />
           </mesh>
-        </group>
+        </>
       ) : (
-        // Red return & passage door with recessed panels and brass handle
-        <group position={[0, 0, 0.11]}>
+        <>
           <mesh position={[0, 5.0, 0]}>
             <boxGeometry args={[2.2, 2.5, 0.04]} />
             <meshStandardMaterial color="#7f1d1d" roughness={0.4} />
@@ -625,6 +752,77 @@ export function DoorwayModel({
             <cylinderGeometry args={[0.06, 0.06, 0.38, 8]} />
             <meshStandardMaterial color="#fbbf24" metalness={0.8} roughness={0.2} />
           </mesh>
+        </>
+      )}
+    </group>
+  );
+
+  const doorPanelContent = (
+    <>
+      <mesh
+        position={[0, 3.5, 0]}
+        raycast={isPreview ? () => null : undefined}
+        onClick={onClick ? (e => { if (e.delta > 5) return; e.stopPropagation(); onClick(door); }) : undefined}
+        onContextMenu={onRightClick ? (e => { e.nativeEvent.preventDefault(); if (e.delta > 5) return; e.stopPropagation(); onRightClick(door); }) : undefined}
+        onPointerOver={onHover ? (e => { e.stopPropagation(); onHover(door, e); }) : undefined}
+        onPointerOut={onHover ? (() => onHover(null)) : undefined}
+      >
+        <boxGeometry args={[3.0, 7.0, 0.22]} />
+        <meshStandardMaterial
+          color={isPreview ? '#6ee7b7' : isAdd ? '#047857' : isShutter ? '#52525b' : isOutside ? '#e7e5e4' : '#991b1b'}
+          emissive={isPreview ? '#34d399' : activeGlow ? '#fbbf24' : isAdd ? '#10b981' : isOutside ? '#000000' : '#7f1d1d'}
+          emissiveIntensity={isPreview ? 0.35 : selected ? 0.45 : highlighted ? 0.28 : isAdd ? 0.35 : isOutside ? 0 : 0.18}
+          transparent={isPreview}
+          opacity={isPreview ? 0.45 : 1}
+          roughness={0.5}
+        />
+        {isShutter && (
+          <group position={[0, -3.5, 0.12]}>
+            <AssetSlot fallback={null}>
+              <RollerShutter width={3.0} height={7.0} />
+            </AssetSlot>
+          </group>
+        )}
+      </mesh>
+      {/* Symmetrical door styling on BOTH inside and outside faces */}
+      {renderDoorFaceDetails(0.13, false)}
+      {renderDoorFaceDetails(-0.13, true)}
+    </>
+  );
+
+  return (
+    <group position={position} rotation={rotation}>
+      {/* Hollow Outer Door Frame: left jamb, right jamb, and top header so open doors reveal the opening */}
+      <mesh position={[-1.62, 3.6, 0]} raycast={isPreview ? () => null : undefined}>
+        <boxGeometry args={[0.24, 7.2, 0.38]} />
+        <meshStandardMaterial {...frameMatProps} />
+      </mesh>
+      <mesh position={[1.62, 3.6, 0]} raycast={isPreview ? () => null : undefined}>
+        <boxGeometry args={[0.24, 7.2, 0.38]} />
+        <meshStandardMaterial {...frameMatProps} />
+      </mesh>
+      <mesh position={[0, 7.12, 0]} raycast={isPreview ? () => null : undefined}>
+        <boxGeometry args={[3.48, 0.24, 0.38]} />
+        <meshStandardMaterial {...frameMatProps} />
+      </mesh>
+      {/* Floor threshold plate */}
+      {!isPreview && (
+        <mesh position={[0, 0.02, 0]} raycast={() => null}>
+          <boxGeometry args={[3.15, 0.04, 0.42]} />
+          <meshStandardMaterial color="#52525b" roughness={0.8} metalness={0.3} />
+        </mesh>
+      )}
+
+      {/* Animated Door Leaf: slides upward for roller shutters, swings on left hinge for standard doors */}
+      {isShutter ? (
+        <group ref={shutterRef}>
+          {doorPanelContent}
+        </group>
+      ) : (
+        <group ref={hingeRef} position={[-1.5, 0, 0]}>
+          <group position={[1.5, 0, 0]}>
+            {doorPanelContent}
+          </group>
         </group>
       )}
     </group>

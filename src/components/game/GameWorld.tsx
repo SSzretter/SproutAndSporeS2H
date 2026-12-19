@@ -13,7 +13,8 @@ import {
   Position3D,
   InteriorWall,
   Staircase,
-  StairOrientation
+  StairOrientation,
+  PropType
 } from '../../types/sim';
 import { GameScene, HoverTarget, FloatingText, Doorway, PlayerState, BuildPreview } from '../game3d/GameScene';
 import { WallSide, PlayerPosition } from '../../types/sim';
@@ -23,13 +24,23 @@ import {
   getDoorSpawnPoint,
   getOppositeWall,
   getWallDisplayName,
+  getWallLengthFt,
   resolveOutsideDestination,
   getOutsideDoorSide,
   getDoorFloorCoords,
   clampDoorOffsetFt,
   addPlacedDoorToRoom,
-  removeDoorFromRoom
+  removeDoorFromRoom,
+  updateDoorInRoom
 } from '../../utils/roomDoorways';
+import {
+  PROP_CATALOG,
+  PROP_LIST,
+  createPropItem,
+  generateDefaultOutdoorPropsForRoom,
+  isWallMountedProp,
+  snapPropToExteriorWall
+} from '../../utils/outdoorProps';
 import {
   getActiveProperty,
   getRoomFloorLevel,
@@ -93,12 +104,14 @@ const REACH_FT = 3;
 const DOOR_HALF_WIDTH_FT = 1.5;
 // A door click must land this close (ft) to a perimeter wall
 const DOOR_WALL_SNAP_FT = 2.5;
+// How far outside the building footprint the player can roam freely in the unified open world
+const OPEN_WORLD_YARD_RADIUS_FT = 56;
 
 /** Where the cultivator appears when entering a room: front-center of the floor. */
-function getSpawnPoint(room: Room): { x: number; y: number; targetX: number; targetY: number; facing: number } {
+function getSpawnPoint(room: Room): { x: number; y: number; facing: number } {
   const x = room.dimensions.length / 2;
   const y = room.dimensions.width * 0.75;
-  return { x, y, targetX: x, targetY: y, facing: Math.PI };
+  return { x, y, facing: Math.PI };
 }
 
 interface GameWorldProps {
@@ -211,15 +224,19 @@ export const GameWorld: React.FC<GameWorldProps> = ({
 
   // Selected tool hotbar + Build Mode state
   const [activeTool, setActiveTool] = useState<ToolType>('inspect');
-  const [buildSubTool, setBuildSubTool] = useState<'door' | 'wall' | 'stair_up' | 'stair_down' | 'remove'>('door');
+  const [buildSubTool, setBuildSubTool] = useState<'door' | 'wall' | 'stair_up' | 'stair_down' | 'prop' | 'remove'>('door');
+  const [selectedPropType, setSelectedPropType] = useState<PropType>('fence_segment');
+  const [propRotationDeg, setPropRotationDeg] = useState<number>(0);
   const [wallStart, setWallStart] = useState<{ x: number; y: number } | null>(null);
   const [stairOrientation, setStairOrientation] = useState<StairOrientation>('north');
   const [doorTargetRoomId, setDoorTargetRoomId] = useState<string>(OUTSIDE_DOOR_ID);
   const [hoverFloorPt, setHoverFloorPt] = useState<{ x: number; y: number } | null>(null);
   const [isRenamingHouse, setIsRenamingHouse] = useState(false);
   const [houseNameDraft, setHouseNameDraft] = useState('');
+  // Track right-button down position so short right-click exits Build mode without blocking right-drag camera look
+  const rightDownRef = useRef<{ x: number; y: number } | null>(null);
 
-  // Player cultivator avatar state (room-floor feet), resumed from the saved position when it is in this room
+  // Player cultivator avatar state (world/room-floor feet; may sit outside building bounds in open world)
   const initialRoom = (state.rooms && state.rooms.find(r => r.id === (state.activeRoomId || state.room.id))) || state.room;
   const keysPressedRef = useRef<Record<string, boolean>>({});
   const moveStepRef = useRef<(() => void) | null>(null);
@@ -228,13 +245,12 @@ export const GameWorld: React.FC<GameWorldProps> = ({
     const saved = state.playerPosition;
     const start = saved && saved.roomId === initialRoom.id
       ? {
-          // Clamp in case the room was resized since the position was saved
-          x: Math.min(Math.max(saved.x, 0.5), initialRoom.dimensions.length - 0.5),
-          y: Math.min(Math.max(saved.y, 0.5), initialRoom.dimensions.width - 0.5),
+          x: Math.min(Math.max(saved.x, -OPEN_WORLD_YARD_RADIUS_FT), initialRoom.dimensions.length + OPEN_WORLD_YARD_RADIUS_FT),
+          y: Math.min(Math.max(saved.y, -OPEN_WORLD_YARD_RADIUS_FT), initialRoom.dimensions.width + OPEN_WORLD_YARD_RADIUS_FT),
           facing: saved.facing
         }
       : { ...getSpawnPoint(initialRoom), facing: 0 };
-    return { x: start.x, y: start.y, targetX: start.x, targetY: start.y, facing: start.facing, isMoving: false, walkFrame: 0, stepTimer: 0 };
+    return { x: start.x, y: start.y, facing: start.facing, isMoving: false, walkFrame: 0, stepTimer: 0 };
   })());
   // Room the avatar's coordinates belong to (changes together with playerRef on door travel)
   const playerRoomIdRef = useRef(initialRoom.id);
@@ -266,11 +282,12 @@ export const GameWorld: React.FC<GameWorldProps> = ({
     };
   }, []);
 
-  // Currently inspected target in the In-Game Pro Inspector (Tent, Item, or Room)
+  // Currently inspected target in the In-Game Pro Inspector (Tent, Item, Door, or Room)
   const [inGameInspectorTarget, setInGameInspectorTarget] = useState<{
-    type: 'tent' | 'item' | 'room';
+    type: 'tent' | 'item' | 'room' | 'door';
     id: string;
     parentTentId?: string | null;
+    doorSide?: WallSide;
   } | null>(null);
 
   // Player Harvest Inventory Modal state
@@ -420,8 +437,13 @@ export const GameWorld: React.FC<GameWorldProps> = ({
   // Name of the object the camera is orbiting (F), or null while it follows the cultivator
   const [cameraFocusName, setCameraFocusName] = useState<string | null>(null);
   // Left-click selection: stays until something else (or empty floor) is clicked, or Esc.
-  // The wheel raises / lowers it and middle-drag slides it.
-  const [selection, setSelection] = useState<{ kind: 'item'; id: string; tentId?: string } | { kind: 'tent'; id: string } | null>(null);
+  // The wheel raises / lowers items & tents and middle-drag slides them.
+  const [selection, setSelection] = useState<
+    | { kind: 'item'; id: string; tentId?: string }
+    | { kind: 'tent'; id: string }
+    | { kind: 'door'; id: string; side: WallSide }
+    | null
+  >(null);
 
   // Floating notifications / action popups (e.g. "+30% Hydrated", "Harvested 85g!"), anchored in room feet
   const [floatingTexts, setFloatingTexts] = useState<FloatingText[]>([]);
@@ -449,6 +471,29 @@ export const GameWorld: React.FC<GameWorldProps> = ({
     }
   }, [allRooms, currentRoom.id, doorTargetRoomId]);
 
+  // One-time seeding: convert default-placed fences, posts, hose reel, watering can, trees, shrubs,
+  // boulders, stumps, planters & sprinkler into real editable/deletable PropItems.
+  useEffect(() => {
+    if (currentRoom.outdoorPropsInitialized) return;
+    const initialDoorways = resolveRoomDoorways(currentRoom, allRooms);
+    const defaultProps = generateDefaultOutdoorPropsForRoom(currentRoom, initialDoorways, activeProperty?.shell);
+    onUpdateState(prev => {
+      const rooms = prev.rooms && prev.rooms.length > 0 ? prev.rooms : [prev.room];
+      const target = rooms.find(r => r.id === currentRoom.id);
+      if (!target || target.outdoorPropsInitialized) return prev;
+      const existingIds = new Set(target.items.map(i => i.id));
+      const toAdd = defaultProps.filter(p => !existingIds.has(p.id));
+      const updatedRoom: Room = {
+        ...target,
+        outdoorPropsInitialized: true,
+        items: [...target.items, ...toAdd]
+      };
+      const nextRooms = rooms.map(r => (r.id === currentRoom.id ? updatedRoom : r));
+      const nextActive = nextRooms.find(r => r.id === (prev.activeRoomId || prev.room.id)) || nextRooms[0];
+      return { ...prev, rooms: nextRooms, room: nextActive };
+    });
+  }, [currentRoom.id, currentRoom.outdoorPropsInitialized]);
+
   // If the active room changed outside door travel (e.g. switching owned houses on the World Map),
   // move the cultivator neatly inside the new room.
   useEffect(() => {
@@ -456,8 +501,6 @@ export const GameWorld: React.FC<GameWorldProps> = ({
       const spawn = getSpawnPoint(currentRoom);
       playerRef.current.x = spawn.x;
       playerRef.current.y = spawn.y;
-      playerRef.current.targetX = spawn.x;
-      playerRef.current.targetY = spawn.y;
       playerRef.current.facing = spawn.facing;
       playerRef.current.isMoving = false;
       playerRoomIdRef.current = currentRoom.id;
@@ -516,8 +559,6 @@ export const GameWorld: React.FC<GameWorldProps> = ({
           : getSpawnPoint(targetRoom);
       playerRef.current.x = spawn.x;
       playerRef.current.y = spawn.y;
-      playerRef.current.targetX = spawn.x;
-      playerRef.current.targetY = spawn.y;
       playerRef.current.facing = spawn.facing;
       playerRoomIdRef.current = targetRoom.id;
       lastDoorTravelTimeRef.current = Date.now();
@@ -572,10 +613,14 @@ export const GameWorld: React.FC<GameWorldProps> = ({
       if (e.key === '5') setActiveTool('mist');
       if (e.key === '6') setActiveTool(prev => prev === 'build' ? 'inspect' : 'build');
 
-      // Rotate staircase orientation in Build Mode with [Q]
+      // Rotate staircase or prop orientation in Build Mode with [Q]
       if (e.key.toLowerCase() === 'q' && activeTool === 'build') {
-        const order: StairOrientation[] = ['north', 'east', 'south', 'west'];
-        setStairOrientation(prev => order[(order.indexOf(prev) + 1) % order.length]);
+        if (buildSubTool === 'prop') {
+          setPropRotationDeg(prev => (prev + 45) % 360);
+        } else {
+          const order: StairOrientation[] = ['north', 'east', 'south', 'west'];
+          setStairOrientation(prev => order[(order.indexOf(prev) + 1) % order.length]);
+        }
       }
 
       // Interaction key [E] or [Space]
@@ -630,60 +675,89 @@ export const GameWorld: React.FC<GameWorldProps> = ({
       if (keysPressed['s'] || keysPressed['arrowdown']) forward -= 1;
       if (keysPressed['d'] || keysPressed['arrowright']) strafe += 1;
       if (keysPressed['a'] || keysPressed['arrowleft']) strafe -= 1;
-      const usingKeys = forward !== 0 || strafe !== 0;
-      p.running = !!keysPressed['shift'];
-      const speed = (p.running ? JOG_SPEED_FT_PER_TICK : WALK_SPEED_FT_PER_TICK) * ticks;
-
-      let dx = 0;
-      let dy = 0;
-      if (usingKeys) {
-        // Camera sits at (sin yaw, cos yaw) from its target: forward = away from it, right = (cos, -sin)
-        const yaw = cameraYawRef.current;
-        dx = -Math.sin(yaw) * forward + Math.cos(yaw) * strafe;
-        dy = -Math.cos(yaw) * forward - Math.sin(yaw) * strafe;
-        const len = Math.hypot(dx, dy) || 1;
-        dx = (dx / len) * speed;
-        dy = (dy / len) * speed;
-      } else {
-        // Walk toward the clicked floor target
-        const dist = Math.hypot(p.targetX - p.x, p.targetY - p.y);
-        if (dist > 0.1) {
-          const step = Math.min(speed, dist);
-          dx = ((p.targetX - p.x) / dist) * step;
-          dy = ((p.targetY - p.y) / dist) * step;
-        }
-      }
-
-      if (dx === 0 && dy === 0) {
+      if (forward === 0 && strafe === 0) {
         p.isMoving = false;
         return;
       }
 
+      p.running = !!keysPressed['shift'];
+      const speed = (p.running ? JOG_SPEED_FT_PER_TICK : WALK_SPEED_FT_PER_TICK) * ticks;
+
+      // Camera sits at (sin yaw, cos yaw) from its target: forward = away from it, right = (cos, -sin)
+      const yaw = cameraYawRef.current;
+      let dx = -Math.sin(yaw) * forward + Math.cos(yaw) * strafe;
+      let dy = -Math.cos(yaw) * forward - Math.sin(yaw) * strafe;
+      const len = Math.hypot(dx, dy) || 1;
+      dx = (dx / len) * speed;
+      dy = (dy / len) * speed;
+
+      const { length: L, width: W } = currentRoom.dimensions;
+      const roomDoors = resolveRoomDoorways(currentRoom, allRooms);
+      const hasExteriorDoor = roomDoors.some(d => d.isExterior);
+      const isOutdoorRoom = currentRoom.environmentType === 'outdoor_garden';
+      const canRoamOutside = isOutdoorRoom || hasExteriorDoor;
+
       const margin = 0.6;
-      const clampX = (x: number) => Math.max(margin, Math.min(currentRoom.dimensions.length - margin, x));
-      const clampY = (y: number) => Math.max(margin, Math.min(currentRoom.dimensions.width - margin, y));
-      // Tents and solid interior partition walls block walking (slide along free axis)
+      const clampX = (x: number) =>
+        canRoamOutside
+          ? Math.max(-OPEN_WORLD_YARD_RADIUS_FT, Math.min(L + OPEN_WORLD_YARD_RADIUS_FT, x))
+          : Math.max(margin, Math.min(L - margin, x));
+      const clampY = (y: number) =>
+        canRoamOutside
+          ? Math.max(-OPEN_WORLD_YARD_RADIUS_FT, Math.min(W + OPEN_WORLD_YARD_RADIUS_FT, y))
+          : Math.max(margin, Math.min(W - margin, y));
+
+      // Solid building perimeter walls block walking from both sides EXCEPT through placed exterior doorways
+      const crossesWallWithoutDoor = (x0: number, y0: number, x1: number, y1: number): boolean => {
+        if (isOutdoorRoom || !hasExteriorDoor) return false;
+        const nearDoorOn = (side: WallSide, coord: number) =>
+          roomDoors.some(d => {
+            if (!d.isExterior || d.side !== side) return false;
+            const c = getDoorFloorCoords(d, currentRoom);
+            const along = side === 'left' || side === 'right' ? c.y : c.x;
+            return Math.abs(coord - along) <= DOOR_HALF_WIDTH_FT;
+          });
+        const wallPad = 0.35;
+        // Left wall (x = 0)
+        if (((x0 >= wallPad && x1 < wallPad) || (x0 <= -wallPad && x1 > -wallPad)) && y1 >= -wallPad && y1 <= W + wallPad) {
+          if (!nearDoorOn('left', y1)) return true;
+        }
+        // Right wall (x = L)
+        if (((x0 <= L - wallPad && x1 > L - wallPad) || (x0 >= L + wallPad && x1 < L + wallPad)) && y1 >= -wallPad && y1 <= W + wallPad) {
+          if (!nearDoorOn('right', y1)) return true;
+        }
+        // Back wall (y = 0)
+        if (((y0 >= wallPad && y1 < wallPad) || (y0 <= -wallPad && y1 > -wallPad)) && x1 >= -wallPad && x1 <= L + wallPad) {
+          if (!nearDoorOn('back', x1)) return true;
+        }
+        // Front wall (y = W)
+        if (((y0 <= W - wallPad && y1 > W - wallPad) || (y0 >= W + wallPad && y1 < W + wallPad)) && x1 >= -wallPad && x1 <= L + wallPad) {
+          if (!nearDoorOn('front', x1)) return true;
+        }
+        return false;
+      };
+
+      // Tents, solid interior partition walls, and solid exterior walls block walking (slide along free axis)
       const candidates = [[p.x + dx, p.y + dy], [p.x + dx, p.y], [p.x, p.y + dy]];
       const startsInside = isInsideTent(p.x, p.y);
       const startsInWall = isBlockedByInteriorWall(p.x, p.y);
       const next = candidates
         .map(([x, y]) => [clampX(x), clampY(y)])
-        .find(([x, y]) => (startsInside || !isInsideTent(x, y)) && (startsInWall || !isBlockedByInteriorWall(x, y)));
+        .find(([x, y]) =>
+          (startsInside || !isInsideTent(x, y)) &&
+          (startsInWall || !isBlockedByInteriorWall(x, y)) &&
+          !crossesWallWithoutDoor(p.x, p.y, x, y)
+        );
       if (!next || (next[0] === p.x && next[1] === p.y)) {
-        // Fully blocked: stop walking toward an unreachable click target
-        p.targetX = p.x;
-        p.targetY = p.y;
         p.isMoving = false;
         return;
       }
+      const prevX = p.x;
+      const prevY = p.y;
       dx = next[0] - p.x;
       dy = next[1] - p.y;
       p.x = next[0];
       p.y = next[1];
-      if (usingKeys) {
-        p.targetX = p.x;
-        p.targetY = p.y;
-      }
       p.facing = Math.atan2(dx, dy);
       p.isMoving = true;
       p.walkFrame += 0.2;
@@ -693,18 +767,24 @@ export const GameWorld: React.FC<GameWorldProps> = ({
         soundEffects.playStep();
       }
 
-      // Walking into a doorway travels to the room beyond it
+      // Play door sound when stepping across an exterior doorway in the unified world,
+      // and still travel between distinct indoor rooms when walking through an interior room link.
       const now = Date.now();
-      if (now - lastDoorTravelTimeRef.current > 1200) {
-        const door = getDoorwayAt(p.x, p.y);
-        if (door) {
+      if (now - lastDoorTravelTimeRef.current > 900) {
+        const wasOut = prevX < 0 || prevX > L || prevY < 0 || prevY > W;
+        const isOut = p.x < 0 || p.x > L || p.y < 0 || p.y > W;
+        if (canRoamOutside && wasOut !== isOut) {
           lastDoorTravelTimeRef.current = now;
-          if (door.roomId === OUTSIDE_DOOR_ID) {
-            handleUseOutsideDoor(door);
-          } else if (door.roomId === 'ADD_ROOM') {
-            onOpenAddRoom(door.side);
-          } else {
-            handleTravelToRoom(door.roomId, door.side);
+          soundEffects.playDoor();
+        } else if (!isOut) {
+          const door = getDoorwayAt(p.x, p.y);
+          if (door && door.roomId !== OUTSIDE_DOOR_ID) {
+            lastDoorTravelTimeRef.current = now;
+            if (door.roomId === 'ADD_ROOM') {
+              onOpenAddRoom(door.side);
+            } else {
+              handleTravelToRoom(door.roomId, door.side);
+            }
           }
         }
       }
@@ -716,7 +796,7 @@ export const GameWorld: React.FC<GameWorldProps> = ({
       window.removeEventListener('blur', handleBlur);
       moveStepRef.current = null;
     };
-  }, [currentRoom, inGameInspectorTarget, isInventoryOpen, activeTool, wallStart]);
+  }, [currentRoom, inGameInspectorTarget, isInventoryOpen, activeTool, buildSubTool, wallStart]);
 
   // Proximity action: find nearest interactable crop (within reach of its footprint) or tent
   const triggerProximityAction = () => {
@@ -1073,7 +1153,6 @@ export const GameWorld: React.FC<GameWorldProps> = ({
     addFloatingText('Tray Misted 💨', px, py, '#2dd4bf');
   };
 
-  // Canvas Mouse Click handler (Walk to or interact with item)
   // ---- 3D scene interactions ----
   const handleSceneClickItem = (item: Item, tentId: string | undefined, worldPos: Vec3, hitPoint?: Vec3) => {
     const [x, , y] = worldPos;
@@ -1096,12 +1175,14 @@ export const GameWorld: React.FC<GameWorldProps> = ({
   };
 
   const handleSceneRightClickItem = (item: Item, tentId: string | undefined) => {
+    if (activeTool === 'build') return; // Handled by build-mode right-click exit
     soundEffects.playClick();
     setSelection({ kind: 'item', id: item.id, tentId });
     setInGameInspectorTarget({ type: 'item', id: item.id, parentTentId: tentId || null });
   };
 
   const handleSceneRightClickTent = (tent: Tent) => {
+    if (activeTool === 'build') return; // Handled by build-mode right-click exit
     soundEffects.playClick();
     setSelection({ kind: 'tent', id: tent.id });
     setInGameInspectorTarget({ type: 'tent', id: tent.id, parentTentId: null });
@@ -1277,6 +1358,31 @@ export const GameWorld: React.FC<GameWorldProps> = ({
         }
       };
     }
+    if (buildSubTool === 'prop') {
+      const wallMount = isWallMountedProp(selectedPropType);
+      if (wallMount) {
+        const snapped = snapPropToExteriorWall(hoverFloorPt.x, hoverFloorPt.y, currentRoom, selectedPropType, playerRef.current);
+        if (!snapped) return null;
+        return {
+          kind: 'prop',
+          prop: createPropItem(selectedPropType, snapped.x, snapped.y, {
+            id: 'preview-prop',
+            z: snapped.z,
+            rotationDeg: snapped.rotationDeg,
+          })
+        };
+      }
+      const px = Math.round(hoverFloorPt.x * 2) / 2;
+      const py = Math.round(hoverFloorPt.y * 2) / 2;
+      return {
+        kind: 'prop',
+        prop: createPropItem(selectedPropType, px, py, {
+          id: 'preview-prop',
+          z: 0,
+          rotationDeg: propRotationDeg,
+        })
+      };
+    }
     return null;
   })();
 
@@ -1355,8 +1461,6 @@ export const GameWorld: React.FC<GameWorldProps> = ({
 
       playerRef.current.x = spawnX;
       playerRef.current.y = spawnY;
-      playerRef.current.targetX = spawnX;
-      playerRef.current.targetY = spawnY;
       playerRoomIdRef.current = existingDest.id;
       lastDoorTravelTimeRef.current = Date.now();
       return;
@@ -1417,8 +1521,6 @@ export const GameWorld: React.FC<GameWorldProps> = ({
     spawnY = landedY;
     playerRef.current.x = spawnX;
     playerRef.current.y = spawnY;
-    playerRef.current.targetX = spawnX;
-    playerRef.current.targetY = spawnY;
     playerRoomIdRef.current = newLevelRoom.id;
     lastDoorTravelTimeRef.current = Date.now();
   };
@@ -1464,75 +1566,43 @@ export const GameWorld: React.FC<GameWorldProps> = ({
   };
 
   /**
-   * Exterior doors lead straight outside. If the property doesn't have an outdoor yard room yet,
-   * auto-generate the outdoor lot for this house shell, link the return door back inside, and walk out.
+   * Unified open world: stepping through an exterior door moves the player cleanly to the opposite side
+   * of that EXACT doorway in the same world coordinate space (inside <-> real surrounding yard).
    */
   const handleUseOutsideDoor = (door: Doorway) => {
-    const destination = resolveOutsideDestination(currentRoom, allRooms, lastIndoorRoomIdRef.current);
     const p = playerRef.current;
-    if (!destination) {
-      const isIndoor = currentRoom.environmentType !== 'outdoor_garden' && currentRoom.environmentType !== 'greenhouse';
-      if (!isIndoor) {
-        addFloatingText('🏠 No indoor room to go back to', p.x, p.y, '#bae6fd');
-        return;
-      }
+    const { length: L, width: W } = currentRoom.dimensions;
+    const coords = getDoorFloorCoords(door, currentRoom);
+    const isCurrentlyOutside = p.x < 0 || p.x > L || p.y < 0 || p.y > W;
+    const step = 2.4;
 
-      const shell = activeProperty?.shell || generateHouseShell(
-        state.outdoorLocation.lat,
-        state.outdoorLocation.lon,
-        state.outdoorLocation.cityName,
-        state.outside
-      );
-      const yardRoom = createOutdoorYardForProperty({
-        shell,
-        outside: state.outside,
-        outdoorCo2Ppm: state.outside.co2Ppm,
-        propertyId: activeProperty?.id
-      });
-      const returnWall = getOppositeWall(door.side);
-      const yardWithReturn = addPlacedDoorToRoom(
-        { ...yardRoom, doors: { [returnWall]: currentRoom.id } },
-        {
-          wall: returnWall,
-          targetType: 'room',
-          targetRoomId: currentRoom.id,
-          label: `🏠 ${currentRoom.name}`
-        }
-      );
-
-      lastIndoorRoomIdRef.current = currentRoom.id;
-      soundEffects.playDoor();
-      onUpdateState(prev => {
-        const rooms = prev.rooms && prev.rooms.length > 0 ? prev.rooms : [prev.room];
-        return {
-          ...prev,
-          rooms: [...rooms, yardWithReturn],
-          activeRoomId: yardWithReturn.id,
-          room: yardWithReturn,
-          journal: [
-            ...prev.journal,
-            {
-              id: `j-${Date.now()}`,
-              time: prev.simTime,
-              type: 'action',
-              category: 'general',
-              title: 'Stepped Outside',
-              message: `Opened exterior door onto ${yardWithReturn.name}.`
-            }
-          ]
-        };
-      });
-      const spawn = getDoorSpawnPoint(yardWithReturn, returnWall);
-      playerRef.current.x = spawn.x;
-      playerRef.current.y = spawn.y;
-      playerRef.current.targetX = spawn.x;
-      playerRef.current.targetY = spawn.y;
-      playerRef.current.facing = spawn.facing;
-      playerRoomIdRef.current = yardWithReturn.id;
-      lastDoorTravelTimeRef.current = Date.now();
-      return;
+    let nx = coords.x;
+    let ny = coords.y;
+    let facing = p.facing;
+    if (door.side === 'left') {
+      nx = isCurrentlyOutside ? step : -step;
+      ny = coords.y;
+      facing = isCurrentlyOutside ? Math.PI / 2 : -Math.PI / 2;
+    } else if (door.side === 'right') {
+      nx = isCurrentlyOutside ? L - step : L + step;
+      ny = coords.y;
+      facing = isCurrentlyOutside ? -Math.PI / 2 : Math.PI / 2;
+    } else if (door.side === 'back') {
+      nx = coords.x;
+      ny = isCurrentlyOutside ? step : -step;
+      facing = isCurrentlyOutside ? 0 : Math.PI;
+    } else {
+      nx = coords.x;
+      ny = isCurrentlyOutside ? W - step : W + step;
+      facing = isCurrentlyOutside ? Math.PI : 0;
     }
-    handleTravelToRoom(destination.id, undefined, getOutsideDoorSide(destination, allRooms));
+
+    soundEffects.playDoor();
+    p.x = nx;
+    p.y = ny;
+    p.facing = facing;
+    lastDoorTravelTimeRef.current = Date.now();
+    addFloatingText(isCurrentlyOutside ? '🏠 Stepped Inside' : '🌳 Stepped Outside', nx, ny, '#bae6fd');
   };
 
   const handleRemoveDoor = (door: Doorway) => {
@@ -1547,28 +1617,56 @@ export const GameWorld: React.FC<GameWorldProps> = ({
       return { ...prev, rooms: nextRooms, room: nextActive };
     });
     setHoverTarget(null);
+    setSelection(null);
+    setInGameInspectorTarget(null);
     addFloatingText('Removed Door', playerRef.current.x, playerRef.current.y, '#fca5a5');
   };
 
+  const handleUpdateDoorFromGame = (
+    doorId: string,
+    legacySide: WallSide | undefined,
+    patch: Partial<{ wall: WallSide; offsetFt: number; targetType: 'outside' | 'room'; targetRoomId?: string; label?: string }>
+  ) => {
+    let nextDoorId = doorId;
+    let nextSide = patch.wall ?? legacySide ?? 'left';
+    onUpdateState(prev => {
+      const rooms = prev.rooms && prev.rooms.length > 0 ? prev.rooms : [prev.room];
+      const nextRooms = rooms.map(rm => {
+        if (rm.id !== currentRoom.id) return rm;
+        const { updatedRoom, newDoorId } = updateDoorInRoom(rm, doorId, patch, legacySide);
+        nextDoorId = newDoorId;
+        const updatedDoor = (updatedRoom.placedDoors || []).find(d => d.id === newDoorId);
+        if (updatedDoor) nextSide = updatedDoor.wall;
+        return updatedRoom;
+      });
+      const nextActive = nextRooms.find(r => r.id === currentRoom.id) || currentRoom;
+      return { ...prev, rooms: nextRooms, room: nextActive };
+    });
+    setSelection({ kind: 'door', id: nextDoorId, side: nextSide });
+    setInGameInspectorTarget({ type: 'door', id: nextDoorId, doorSide: nextSide });
+  };
+
   const handleSceneClickDoor = (door: Doorway) => {
-    setSelection(null);
     if (activeTool === 'build' && buildSubTool === 'remove') {
       handleRemoveDoor(door);
       return;
     }
-    if (door.roomId === OUTSIDE_DOOR_ID) {
-      handleUseOutsideDoor(door);
-    } else if (door.roomId === 'ADD_ROOM') {
+    if (door.roomId === 'ADD_ROOM') {
       onOpenAddRoom(door.side);
-    } else {
-      handleTravelToRoom(door.roomId, door.side, getOppositeWall(door.side));
+      return;
     }
+    // Left-click selects the door so it can be edited/deleted via right-click (walk through or use inspector to travel)
+    soundEffects.playClick();
+    setSelection({ kind: 'door', id: door.id || door.roomId, side: door.side });
   };
 
   const handleSceneRightClickDoor = (door: Doorway) => {
-    if (activeTool === 'build') {
-      handleRemoveDoor(door);
-    }
+    if (activeTool === 'build') return; // Handled by build-mode right-click exit
+    if (door.roomId === 'ADD_ROOM') return;
+    soundEffects.playClick();
+    const doorId = door.id || door.roomId;
+    setSelection({ kind: 'door', id: doorId, side: door.side });
+    setInGameInspectorTarget({ type: 'door', id: doorId, doorSide: door.side });
   };
 
   const handleSceneClickWall = (wall: InteriorWall, hitX: number, hitZ: number) => {
@@ -1746,16 +1844,60 @@ export const GameWorld: React.FC<GameWorldProps> = ({
         return;
       }
 
+      if (buildSubTool === 'prop') {
+        const wallMount = isWallMountedProp(selectedPropType);
+        const label = PROP_CATALOG[selectedPropType].label;
+        if (wallMount) {
+          const snapped = snapPropToExteriorWall(x, y, currentRoom, selectedPropType, playerRef.current);
+          if (!snapped) {
+            addFloatingText(`Move near a wall on your side to mount ${label}`, x, y, '#fbbf24');
+            return;
+          }
+          const newProp = createPropItem(selectedPropType, snapped.x, snapped.y, {
+            z: snapped.z,
+            rotationDeg: snapped.rotationDeg,
+          });
+          soundEffects.playClick();
+          onUpdateState(prev => {
+            const rooms = prev.rooms && prev.rooms.length > 0 ? prev.rooms : [prev.room];
+            const nextRooms = rooms.map(rm =>
+              rm.id !== currentRoom.id ? rm : { ...rm, items: [...rm.items, newProp] }
+            );
+            const nextActive = nextRooms.find(r => r.id === currentRoom.id) || currentRoom;
+            return { ...prev, rooms: nextRooms, room: nextActive };
+          });
+          addFloatingText(
+            `${PROP_CATALOG[selectedPropType].icon} Mounted ${label} (${snapped.side} ${snapped.face})`,
+            snapped.x,
+            snapped.y,
+            '#34d399'
+          );
+          return;
+        }
+
+        const px = Math.round(x * 2) / 2;
+        const py = Math.round(y * 2) / 2;
+        const newProp = createPropItem(selectedPropType, px, py, { z: 0, rotationDeg: propRotationDeg });
+        soundEffects.playClick();
+        onUpdateState(prev => {
+          const rooms = prev.rooms && prev.rooms.length > 0 ? prev.rooms : [prev.room];
+          const nextRooms = rooms.map(rm =>
+            rm.id !== currentRoom.id ? rm : { ...rm, items: [...rm.items, newProp] }
+          );
+          const nextActive = nextRooms.find(r => r.id === currentRoom.id) || currentRoom;
+          return { ...prev, rooms: nextRooms, room: nextActive };
+        });
+        addFloatingText(`${PROP_CATALOG[selectedPropType].icon} Placed ${label}`, px, py, '#34d399');
+        return;
+      }
+
       return;
     }
 
-    // With something selected, a floor click only deselects; otherwise it walks there
+    // Outside build mode, clicking empty floor only deselects
     if (selection) {
       setSelection(null);
-      return;
     }
-    playerRef.current.targetX = x;
-    playerRef.current.targetY = y;
   };
 
   // Tooltip follows the mouse without re-rendering the scene
@@ -1774,11 +1916,19 @@ export const GameWorld: React.FC<GameWorldProps> = ({
       const tent = currentRoom.tents.find(t => t.id === selection.id);
       return tent ? { kind: 'tent', tent } : null;
     }
+    if (selection.kind === 'door') {
+      const door = resolveRoomDoorways(currentRoom, allRooms).find(d => (d.id || d.roomId) === selection.id);
+      return door ? { kind: 'door', door } : null;
+    }
     const host = selection.tentId ? currentRoom.tents.find(t => t.id === selection.tentId) : undefined;
     const item = (host ? host.items : currentRoom.items).find(i => i.id === selection.id);
     return item ? { kind: 'item', item, tentId: selection.tentId } : null;
   })();
-  const selectedName = !selectedTarget ? null : selectedTarget.kind === 'item' ? selectedTarget.item.name : selectedTarget.kind === 'tent' ? selectedTarget.tent.name : null;
+  const selectedName = !selectedTarget ? null
+    : selectedTarget.kind === 'item' ? selectedTarget.item.name
+    : selectedTarget.kind === 'tent' ? selectedTarget.tent.name
+    : selectedTarget.kind === 'door' ? (selectedTarget.door.label || 'Door')
+    : null;
 
   const hoveredId = !hoverTarget ? null
     : hoverTarget.kind === 'item' ? hoverTarget.item.id
@@ -1795,8 +1945,8 @@ export const GameWorld: React.FC<GameWorldProps> = ({
     }
     if (hoverTarget.kind === 'door') {
       if (activeTool === 'build' && buildSubTool === 'remove') return `🗑️ Remove ${hoverTarget.door.label} Door [Click]`;
-      if (hoverTarget.door.roomId === OUTSIDE_DOOR_ID) return '🌳 Exterior door to the outside [Click or Walk Through]';
-      return hoverTarget.door.roomId === 'ADD_ROOM' ? '➕ Add a New Room [Click]' : `${hoverTarget.door.label} [Click or Walk Through]`;
+      if (hoverTarget.door.roomId === 'ADD_ROOM') return '➕ Add a New Room [Click]';
+      return `🚪 ${hoverTarget.door.label} [Click: Select • Right-click: Edit/Delete • Walk Through]`;
     }
     if (hoverTarget.kind === 'wall') {
       const len = Math.hypot(hoverTarget.wall.x2 - hoverTarget.wall.x1, hoverTarget.wall.y2 - hoverTarget.wall.y1).toFixed(1);
@@ -1834,6 +1984,10 @@ export const GameWorld: React.FC<GameWorldProps> = ({
       const vent = item.type === 'exhaust_fan' ? ` • → ${item.exhaustTo === 'outdoors' ? 'outdoors' : 'room'}` : '';
       const zHeight = item.position?.z != null ? ` • Z: ${item.position.z.toFixed(1)}ft` : '';
       return `⚙️ ${item.name} (${status}${zHeight} • ${item.powerWatts}W${vent}) [Click: Select • Right-click: Edit]`;
+    }
+    if (item.category === 'prop') {
+      const spec = PROP_CATALOG[item.propType];
+      return `${spec.icon} ${item.name} [Click: Select • Right-click: Edit / Delete]`;
     }
     return `${item.category === 'person' ? '👤' : '🐾'} ${item.name} [Click: Select • Right-click: Controls]`;
   })();
@@ -2188,6 +2342,25 @@ export const GameWorld: React.FC<GameWorldProps> = ({
       <div
         ref={containerRef}
         onMouseMove={handleWorldMouseMove}
+        onPointerDown={e => {
+          if (e.button === 2) {
+            rightDownRef.current = { x: e.clientX, y: e.clientY };
+          }
+        }}
+        onContextMenu={e => {
+          if (activeTool !== 'build') return;
+          const down = rightDownRef.current;
+          rightDownRef.current = null;
+          if (down && Math.hypot(e.clientX - down.x, e.clientY - down.y) > 5) return;
+          e.preventDefault();
+          soundEffects.playClick();
+          if (wallStart) {
+            setWallStart(null);
+            return;
+          }
+          setActiveTool('inspect');
+          setHoverFloorPt(null);
+        }}
         className={`relative flex-1 w-full bg-zinc-950 overflow-hidden ${hoverTarget ? 'cursor-pointer' : 'cursor-crosshair'}`}
       >
         <GameScene
@@ -2243,7 +2416,13 @@ export const GameWorld: React.FC<GameWorldProps> = ({
         ) : selectedName && (
           <div className="absolute bottom-20 left-1/2 -translate-x-1/2 z-20 px-3 py-1.5 rounded-lg bg-zinc-900/90 border border-amber-500/60 text-xs text-zinc-200 shadow-xl whitespace-nowrap pointer-events-none">
             <span className="font-bold text-amber-300">Selected: {selectedName}</span>
-            <span className="text-zinc-400"> · F: view up close · Wheel: height · Middle-drag: move · Right-click: edit · Esc / click floor: deselect</span>
+            <span className="text-zinc-400">
+              {selectedTarget?.kind === 'door'
+                ? ' · Wheel: zoom · Right-click: Edit / Delete Door · Esc / click floor: deselect'
+                : selectedTarget?.kind === 'item' && selectedTarget.item.category === 'prop'
+                  ? ' · F: view up close · Wheel: zoom · Middle-drag: move · Right-click: edit · Esc / click floor: deselect'
+                  : ' · F: view up close · Wheel: height · Middle-drag: move · Right-click: edit · Esc / click floor: deselect'}
+            </span>
           </div>
         )}
 
@@ -2266,8 +2445,8 @@ export const GameWorld: React.FC<GameWorldProps> = ({
                 <span className="ml-auto pl-3 text-[10px] font-mono text-zinc-500">{controlsPinned ? 'pinned · H' : 'click to pin · H'}</span>
               </button>
               <div className="space-y-0.5 text-[11px] text-zinc-400 font-mono">
-                <div><span className="text-zinc-200 font-semibold">[WASD / Click floor]</span> Walk around (hold Shift to jog)</div>
-                <div><span className="text-zinc-200 font-semibold">[Left Click]</span> Select object (floor / Esc deselects)</div>
+                <div><span className="text-zinc-200 font-semibold">[WASD / Arrows]</span> Walk around (hold Shift to run)</div>
+                <div><span className="text-zinc-200 font-semibold">[Left Click]</span> Interact / select object (floor / Esc deselects)</div>
                 <div><span className="text-zinc-200 font-semibold">[Right Click]</span> Edit object properties</div>
                 <div><span className="text-zinc-200 font-semibold">[Drag]</span> Look around (left or right button)</div>
                 <div><span className="text-zinc-200 font-semibold">[Middle Drag]</span> Move selected object, else pan the view</div>
@@ -2423,6 +2602,44 @@ export const GameWorld: React.FC<GameWorldProps> = ({
                 <RotateCw className="w-3 h-3 text-emerald-400" />
                 <span className="uppercase">{stairOrientation[0]}</span>
               </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => { soundEffects.playClick(); setBuildSubTool('prop'); }}
+              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold transition-colors ${
+                buildSubTool === 'prop' ? 'bg-emerald-600 text-white' : 'bg-zinc-850 text-zinc-300 hover:bg-zinc-800'
+              }`}
+              title="Place editable outdoor lights, fences, posts, hoses, trees, shrubs, boulders, planters, and sprinklers"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>Props</span>
+            </button>
+
+            {buildSubTool === 'prop' && (
+              <>
+                <select
+                  value={selectedPropType}
+                  onChange={e => setSelectedPropType(e.target.value as PropType)}
+                  className="bg-zinc-950 border border-zinc-700 rounded-lg px-2 py-1 text-[11px] text-emerald-300 font-medium outline-none"
+                  title="Select prop to place"
+                >
+                  {PROP_LIST.map(spec => (
+                    <option key={spec.type} value={spec.type}>
+                      {spec.icon} {spec.label}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => { soundEffects.playClick(); setPropRotationDeg(prev => (prev + 45) % 360); }}
+                  className="flex items-center gap-1 px-2 py-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-[11px] font-mono border border-zinc-700"
+                  title="Rotate prop [Q]"
+                >
+                  <RotateCw className="w-3 h-3 text-emerald-400" />
+                  <span>{propRotationDeg}°</span>
+                </button>
+              </>
             )}
 
             <button
@@ -2601,6 +2818,8 @@ export const GameWorld: React.FC<GameWorldProps> = ({
                     <Box className="w-5 h-5" />
                   ) : inGameInspectorTarget.type === 'item' ? (
                     <Layers className="w-5 h-5" />
+                  ) : inGameInspectorTarget.type === 'door' ? (
+                    <DoorOpen className="w-5 h-5" />
                   ) : (
                     <Home className="w-5 h-5" />
                   )}
@@ -2608,22 +2827,26 @@ export const GameWorld: React.FC<GameWorldProps> = ({
                 <div>
                   <div className="flex items-center gap-2">
                     <span className="text-xs font-bold text-zinc-100 uppercase tracking-wide">
-                      Grow Space &amp; Tent Inspector
+                      {inGameInspectorTarget.type === 'door' ? 'Door Inspector' : 'Grow Space & Tent Inspector'}
                     </span>
                     <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-zinc-800 text-zinc-300 border border-zinc-700">
                       {inGameInspectorTarget.type === 'tent' 
                         ? '⛺ Tent & Internal Items' 
                         : inGameInspectorTarget.type === 'item' 
                           ? '🌿 Item Editor & Controls' 
-                          : '🏠 Room Properties'}
+                          : inGameInspectorTarget.type === 'door'
+                            ? '🚪 Doorway Settings'
+                            : '🏠 Room Properties'}
                     </span>
                   </div>
                   <p className="text-[11px] text-zinc-400">
                     {inGameInspectorTarget.type === 'tent'
                       ? 'Inspect tent microclimate, tweak exhaust fan speeds, and click individual items below to edit them.'
                       : inGameInspectorTarget.type === 'item'
-                        ? 'Edit growth stage, health, watering, equipment power/mode/schedules, or care for crops.'
-                        : 'Adjust room dimensions, HVAC, insulation, and ambient parameters.'}
+                        ? 'Edit growth stage, health, watering, equipment power/mode/schedules, props, or care for crops.'
+                        : inGameInspectorTarget.type === 'door'
+                          ? 'Adjust door label, wall side, exact offset position, destination, or delete the door.'
+                          : 'Adjust room dimensions, HVAC, insulation, and ambient parameters.'}
                   </p>
                 </div>
               </div>
@@ -2640,8 +2863,126 @@ export const GameWorld: React.FC<GameWorldProps> = ({
               </div>
             </div>
 
-            {/* Modal Body: Complete Dashboard ItemInspector */}
+            {/* Modal Body: Door Inspector or Complete Dashboard ItemInspector */}
             <div className="overflow-y-auto p-4 sm:p-6 flex-1 bg-zinc-900/60">
+              {inGameInspectorTarget.type === 'door' ? (() => {
+                const door = resolveRoomDoorways(currentRoom, allRooms).find(
+                  d => (d.id || d.roomId) === inGameInspectorTarget.id
+                );
+                if (!door) {
+                  return (
+                    <div className="text-center py-10 text-sm text-zinc-400">
+                      This door was removed.
+                    </div>
+                  );
+                }
+                const placed = (currentRoom.placedDoors || []).find(pd => pd.id === door.id);
+                const wallLen = getWallLengthFt(currentRoom, door.side);
+                const currentOffset = placed?.offsetFt ?? door.offsetFt ?? wallLen / 2;
+                const currentTargetType: 'outside' | 'room' = door.roomId === OUTSIDE_DOOR_ID ? 'outside' : 'room';
+                const minOff = Math.min(2.0, wallLen * 0.25);
+                const maxOff = Math.max(minOff, wallLen - minOff);
+                return (
+                  <div className="max-w-xl mx-auto bg-zinc-950/70 border border-zinc-800 rounded-2xl p-6 space-y-5">
+                    <div className="flex items-center justify-between gap-3 pb-3 border-b border-zinc-800">
+                      <div>
+                        <h3 className="text-base font-bold text-zinc-100 flex items-center gap-2">
+                          <DoorOpen className="w-4 h-4 text-amber-400" />
+                          <span>{door.label || 'Door'}</span>
+                        </h3>
+                        <p className="text-xs text-zinc-400 mt-0.5">
+                          {getWallDisplayName(door.side)} · {currentOffset.toFixed(1)} ft along wall
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setInGameInspectorTarget(null);
+                            if (door.roomId === OUTSIDE_DOOR_ID) handleUseOutsideDoor(door);
+                            else handleTravelToRoom(door.roomId, door.side, getOppositeWall(door.side));
+                          }}
+                          className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition-colors"
+                        >
+                          {door.roomId === OUTSIDE_DOOR_ID ? 'Step Through' : 'Go To Room'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveDoor(door)}
+                          className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold flex items-center gap-1.5 transition-colors"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Delete</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <label className="block space-y-1.5 text-xs">
+                      <span className="text-zinc-400 font-medium">Label</span>
+                      <input
+                        type="text"
+                        value={placed?.label ?? door.label ?? ''}
+                        onChange={e => handleUpdateDoorFromGame(door.id || door.roomId, door.side, { label: e.target.value })}
+                        placeholder="e.g. Side Door, Back Patio..."
+                        className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-3 py-2 text-zinc-100 text-xs outline-none focus:border-emerald-500"
+                      />
+                    </label>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <label className="block space-y-1.5 text-xs">
+                        <span className="text-zinc-400 font-medium">Wall Side</span>
+                        <select
+                          value={door.side}
+                          onChange={e => handleUpdateDoorFromGame(door.id || door.roomId, door.side, { wall: e.target.value as WallSide })}
+                          className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-3 py-2 text-zinc-100 text-xs outline-none focus:border-emerald-500"
+                        >
+                          <option value="left">Left (West) Wall</option>
+                          <option value="right">Right (East) Wall</option>
+                          <option value="back">Back (North) Wall</option>
+                          <option value="front">Front (South) Wall</option>
+                        </select>
+                      </label>
+
+                      <label className="block space-y-1.5 text-xs">
+                        <span className="text-zinc-400 font-medium">Destination</span>
+                        <select
+                          value={currentTargetType === 'outside' ? OUTSIDE_DOOR_ID : door.roomId}
+                          onChange={e => {
+                            const val = e.target.value;
+                            if (val === OUTSIDE_DOOR_ID) {
+                              handleUpdateDoorFromGame(door.id || door.roomId, door.side, { targetType: 'outside', targetRoomId: undefined });
+                            } else {
+                              handleUpdateDoorFromGame(door.id || door.roomId, door.side, { targetType: 'room', targetRoomId: val });
+                            }
+                          }}
+                          className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-3 py-2 text-zinc-100 text-xs outline-none focus:border-emerald-500"
+                        >
+                          <option value={OUTSIDE_DOOR_ID}>Outside (Same World)</option>
+                          {allRooms.filter(r => r.id !== currentRoom.id).map(r => (
+                            <option key={r.id} value={r.id}>{r.name}</option>
+                          ))}
+                        </select>
+                      </label>
+                    </div>
+
+                    <label className="block space-y-1.5 text-xs">
+                      <span className="text-zinc-400 font-medium flex justify-between">
+                        <span>Position Along Wall</span>
+                        <span className="font-mono text-zinc-200">{currentOffset.toFixed(1)} ft / {wallLen} ft</span>
+                      </span>
+                      <input
+                        type="range"
+                        min={minOff}
+                        max={maxOff}
+                        step={0.5}
+                        value={currentOffset}
+                        onChange={e => handleUpdateDoorFromGame(door.id || door.roomId, door.side, { offsetFt: Number(e.target.value) })}
+                        className="w-full accent-amber-500"
+                      />
+                    </label>
+                  </div>
+                );
+              })() : (
               <ItemInspector
                 room={currentRoom}
                 rooms={allRooms}
@@ -2705,6 +3046,7 @@ export const GameWorld: React.FC<GameWorldProps> = ({
                 simTime={state.simTime}
                 onLogJournalEntry={onLogJournalEntry}
               />
+              )}
             </div>
           </div>
         </div>

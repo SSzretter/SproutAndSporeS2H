@@ -400,8 +400,12 @@ function QuaterniusCharacterInner({ heightFt, look, clip = 'Idle_Loop', getClip,
     });
     if (!mesh) return null;
     const pos = (mesh as THREE.SkinnedMesh).geometry.attributes.position as THREE.BufferAttribute;
+    const all: number[] = [];
+    for (let i = 0; i < pos.count; i++) if (pos.getY(i) < 0.025) all.push(i);
+    // Sample up to 48 evenly spaced sole vertices instead of skinning all ~700+ every frame
+    const stride = Math.max(1, Math.ceil(all.length / 48));
     const idx: number[] = [];
-    for (let i = 0; i < pos.count; i++) if (pos.getY(i) < 0.06) idx.push(i);
+    for (let i = 0; i < all.length; i += stride) idx.push(all[i]);
     return { mesh: mesh as THREE.SkinnedMesh, idx };
   }, [root]);
   const groundRef = useRef<THREE.Group>(null);
@@ -442,7 +446,8 @@ function QuaterniusCharacterInner({ heightFt, look, clip = 'Idle_Loop', getClip,
       const next = getClip();
       play(next.clip, next.timeScale);
     }
-    mixer.update(Math.min(dt, 0.1));
+    const safeDt = Math.min(dt, 0.1);
+    mixer.update(safeDt);
     // Relax the pose by how much of the relaxable clips is playing (smooth through crossfades)
     let hands = 0;
     let stance = 0;
@@ -455,9 +460,15 @@ function QuaterniusCharacterInner({ heightFt, look, clip = 'Idle_Loop', getClip,
       if (c.name === 'Idle_Loop') stance += w;
     }
     applyRelax(root, relaxRig, Math.min(1, hands), Math.min(1, stance));
-    // Ground the feet (skinning uses last frame's bone matrices: a one-frame lag nobody can see).
+    // Bring parent + skeleton bone world matrices up to date before sampling soles or attaching held items.
+    // Without this, during walk/jog (when applyRelax returns early), SkinnedMesh.getVertexPosition reads
+    // last frame's bone matrices while localToWorld uses this frame's mesh matrix, causing vertical jitter.
+    if (groundRef.current?.parent) {
+      groundRef.current.parent.updateWorldMatrix(true, false);
+      groundRef.current.updateMatrixWorld(true);
+    }
+    // Ground the feet using the freshly updated current-frame pose
     if (soles && groundRef.current?.parent && soles.idx.length) {
-      soles.mesh.updateMatrixWorld();
       let minY = Infinity;
       for (const i of soles.idx) {
         soles.mesh.getVertexPosition(i, tmp);
@@ -468,7 +479,9 @@ function QuaterniusCharacterInner({ heightFt, look, clip = 'Idle_Loop', getClip,
       // Height of the lowest sole above the floor without the current lift; only ever lift, never sink
       const gap = minY - lift.current - floorTmp.y;
       const want = Math.min(0.4, Math.max(0, -gap));
-      lift.current += (want - lift.current) * Math.min(1, dt * 20);
+      // Frame-rate-independent smoothing: lift promptly to prevent clipping, settle down gently so steps don't bounce
+      const rate = want > lift.current ? 24 : 8;
+      lift.current += (want - lift.current) * (1 - Math.exp(-rate * safeDt));
       groundRef.current.position.y = lift.current;
     }
     // Held items follow the hand's position but stay upright.
@@ -500,24 +513,24 @@ function QuaterniusCharacterInner({ heightFt, look, clip = 'Idle_Loop', getClip,
   );
 }
 
-class ModelErrorBoundary extends React.Component<{ fallback: React.ReactNode; children: React.ReactNode }, { failed: boolean }> {
+class ModelErrorBoundary extends React.Component<{ children: React.ReactNode }, { failed: boolean }> {
   state = { failed: false };
   static getDerivedStateFromError() {
     return { failed: true };
   }
   componentDidCatch(error: unknown) {
-    console.warn('Character model failed to load; using the simple figure instead.', error);
+    console.warn('Character model failed to load.', error);
   }
   render() {
-    return this.state.failed ? this.props.fallback : this.props.children;
+    return this.state.failed ? null : this.props.children;
   }
 }
 
-/** Animated Quaternius person; shows `fallback` while loading or if the models can't be loaded. */
-export function QuaterniusCharacter({ fallback, ...props }: QuaterniusCharacterProps & { fallback: React.ReactNode }) {
+/** Animated Quaternius person loaded from local self-hosted GLBs. */
+export function QuaterniusCharacter(props: QuaterniusCharacterProps) {
   return (
-    <ModelErrorBoundary fallback={fallback}>
-      <Suspense fallback={fallback}>
+    <ModelErrorBoundary>
+      <Suspense fallback={null}>
         <QuaterniusCharacterInner {...props} />
       </Suspense>
     </ModelErrorBoundary>

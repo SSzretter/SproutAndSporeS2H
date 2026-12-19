@@ -111,6 +111,8 @@ export interface FollowCameraProps {
   room: Room;
   /** While true the wheel belongs to something else (raising / lowering the selected object). */
   wheelBlockedRef: React.MutableRefObject<boolean>;
+  /** While true middle-drag belongs to something else (sliding the selected object). Defaults to wheelBlockedRef. */
+  panBlockedRef?: React.MutableRefObject<boolean>;
   /** The object being orbited, or null while following the cultivator. Shared with the occlusion fader. */
   focusRef: React.MutableRefObject<CameraFocus | null>;
   /** What F focuses on: the hovered object, else the selected one (null when there is neither). */
@@ -118,7 +120,7 @@ export interface FollowCameraProps {
   onFocusChange?: (focus: CameraFocus | null) => void;
 }
 
-export function FollowCamera({ playerRef, cameraYawRef, room, wheelBlockedRef, focusRef, pickFocusRef, onFocusChange }: FollowCameraProps) {
+export function FollowCamera({ playerRef, cameraYawRef, room, wheelBlockedRef, panBlockedRef, focusRef, pickFocusRef, onFocusChange }: FollowCameraProps) {
   const { camera, gl } = useThree();
   const P = FOLLOW_CAM;
   const onFocusChangeRef = useRef(onFocusChange);
@@ -192,7 +194,8 @@ export function FollowCamera({ playerRef, cameraYawRef, room, wheelBlockedRef, f
 
     const onDown = (e: PointerEvent) => {
       // Middle button pans when nothing is selected (with a selection it moves that object); Ctrl + left drag pans too.
-      const pan = (e.button === 1 && !wheelBlockedRef.current) || (e.button === 0 && e.ctrlKey);
+      const panBlocked = panBlockedRef ? panBlockedRef.current : wheelBlockedRef.current;
+      const pan = (e.button === 1 && !panBlocked) || (e.button === 0 && e.ctrlKey);
       if (!pan && e.button !== 0 && e.button !== 2) return;
       if (e.button === 1) e.preventDefault(); // no autoscroll
       drag = { id: e.pointerId, x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, active: e.button !== 0, mode: pan ? 'pan' : 'look' };
@@ -229,6 +232,7 @@ export function FollowCamera({ playerRef, cameraYawRef, room, wheelBlockedRef, f
       e.preventDefault();
       const r = rig.current;
       const dir = Math.sign(e.deltaY);
+      if (dir === 0) return;
       if (focused) r.distIn = THREE.MathUtils.clamp(r.distIn * (1 + dir * 0.14), P.focusDistMin, P.focusDistMax);
       else if (e.shiftKey) r.aimIn = THREE.MathUtils.clamp(r.aimIn - dir * 0.26, P.aimMin, P.aimMax);
       else r.distIn = THREE.MathUtils.clamp(r.distIn * (1 + dir * 0.12), P.distMin, P.distMax);
@@ -273,7 +277,7 @@ export function FollowCamera({ playerRef, cameraYawRef, room, wheelBlockedRef, f
       el.removeEventListener('contextmenu', onContextMenu);
       window.removeEventListener('keydown', onKey);
     };
-  }, [gl, playerRef, wheelBlockedRef, focusRef, pickFocusRef, P]);
+  }, [gl, playerRef, wheelBlockedRef, panBlockedRef, focusRef, pickFocusRef, P]);
 
   const tmp = useMemo(() => ({
     head: new THREE.Vector3(), dir: new THREE.Vector3(), d: new THREE.Vector3(), right: new THREE.Vector3(),
@@ -300,16 +304,23 @@ export function FollowCamera({ playerRef, cameraYawRef, room, wheelBlockedRef, f
     r.pitch += (r.pitchIn - r.pitch) * k(P.lookRate);
     r.dist += (r.distIn - r.dist) * k(P.zoomRate);
     r.aim += (r.aimIn - r.aim) * k(P.zoomRate);
-    // Aim point: the focused object or the cultivator, plus the pan offset, kept inside the room.
+    // Aim point: the focused object or the cultivator, plus the pan offset.
+    // Inside the building, keep the aim point inside the walls; outside, follow freely across the yard.
     const { length: rl, width: rw, height: rh } = currentRoom.dimensions;
+    const playerOutside = p.x < -0.1 || p.x > rl + 0.1 || p.y < -0.1 || p.y > rw + 0.1;
     if (focus) tmp.head.copy(focus.center);
     else tmp.head.set(p.x, r.aim, p.y);
     tmp.head.add(r.pan);
-    tmp.head.set(THREE.MathUtils.clamp(tmp.head.x, 0.3, rl - 0.3), THREE.MathUtils.clamp(tmp.head.y, 0.3, rh - 0.3), THREE.MathUtils.clamp(tmp.head.z, 0.3, rw - 0.3));
+    if (!playerOutside) {
+      tmp.head.set(THREE.MathUtils.clamp(tmp.head.x, 0.3, rl - 0.3), THREE.MathUtils.clamp(tmp.head.y, 0.3, rh - 0.3), THREE.MathUtils.clamp(tmp.head.z, 0.3, rw - 0.3));
+    } else {
+      tmp.head.y = THREE.MathUtils.clamp(tmp.head.y, 0.5, 24);
+    }
     // Gliding to or from a focus target is slower than everyday following, so the move reads as one smooth sweep.
     r.pivot.lerp(tmp.head, k(nowS < r.glideUntil ? P.focusGlideRate : P.followRate));
 
     const overview = !focus && r.distIn > P.roomClipMax;
+    const clipRoom = !overview && !playerOutside;
     // Zooming out blends into an overview: the camera climbs to at least overviewPitch so it looks down over the tents.
     const ov = focus ? 0 : THREE.MathUtils.smoothstep(r.dist, P.roomClipMax * 0.7, P.roomClipMax * 1.3);
     const basePitch = Math.max(r.pitch, ov * P.overviewPitch);
@@ -323,8 +334,8 @@ export function FollowCamera({ playerRef, cameraYawRef, room, wheelBlockedRef, f
     const head = tmp.head.copy(r.pivot).addScaledVector(tmp.right, r.shoulder);
     const want = r.dist;
     tmp.d.copy(tmp.dir).multiplyScalar(want);
-    const free = clearFraction(head, tmp.d, currentRoom, tents, P.margin, !overview) * want;
-    const hardFree = clearFraction(head, tmp.d, currentRoom, tents, P.hardMargin, !overview) * want;
+    const free = clearFraction(head, tmp.d, currentRoom, tents, P.margin, clipRoom) * want;
+    const hardFree = clearFraction(head, tmp.d, currentRoom, tents, P.hardMargin, clipRoom) * want;
 
     // Distance actually used: pull in fast (bounded speed), ease out slowly, never past the hard margin.
     const goal = Math.min(want, free);
@@ -337,7 +348,7 @@ export function FollowCamera({ playerRef, cameraYawRef, room, wheelBlockedRef, f
     // Room behind is measured at the untilted pitch: measured along the tilted ray, the ceiling cut it short,
     // which tilted further, which hit the ceiling sooner, until the camera locked staring at the floor.
     tmp.d.set(sinY * Math.cos(basePitch), Math.sin(basePitch), cosY * Math.cos(basePitch)).multiplyScalar(want);
-    const freeBehind = clearFraction(head, tmp.d, currentRoom, tents, P.margin, !overview) * want;
+    const freeBehind = clearFraction(head, tmp.d, currentRoom, tents, P.margin, clipRoom) * want;
     const shortfall = want > 0 ? THREE.MathUtils.clamp(1 - freeBehind / want, 0, 1) : 0;
     // (Square root: even a modest shortfall tilts up noticeably, which is what keeps the whole body in frame.)
     const boostGoal = overview ? 0 : Math.sqrt(shortfall) * P.boostMax;
@@ -346,7 +357,7 @@ export function FollowCamera({ playerRef, cameraYawRef, room, wheelBlockedRef, f
     // Smart camera: cramped (a tent or wall right behind) and the player isn't steering the view, so swing to the
     // nearest heading with room to back up, checked a few times a second, nearest first, left before right.
     // Not while walking with the keys: WASD is camera-relative, so a swing would bend the walk.
-    const keyWalking = p.isMoving && p.targetX === p.x && p.targetY === p.y;
+    const keyWalking = p.isMoving;
     if (!focus && !overview && !snap && !keyWalking && shortfall > P.smartShortfall && nowS - r.lookedAt > P.smartIdle && nowS - r.smartAt > 0.25) {
       r.smartAt = nowS;
       // Look for a heading with room for the full distance (no tilt needed); the nearest one wins, else the

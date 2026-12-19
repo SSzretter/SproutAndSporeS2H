@@ -1,7 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import { Canvas, useFrame, useThree, ThreeEvent } from '@react-three/fiber';
 import * as THREE from 'three';
-import { HouseShellSpec, InteriorWall, OutsideConditions, Room, Staircase, Tent, Item, PlantItem, MushroomItem, EquipmentItem, PersonItem, Position3D } from '../../types/sim';
+import { HouseShellSpec, InteriorWall, OutsideConditions, Room, Staircase, Tent, Item, PlantItem, MushroomItem, EquipmentItem, PersonItem, PropItem, Position3D } from '../../types/sim';
 import { ROLE_METADATA, isCropHarvestReady } from '../../utils/npcWorker';
 import { tentWorldOrigin, itemWorldPosition, isCeilingMounted, Vec3 } from './coords';
 import { PlantModel } from './PlantModel';
@@ -9,6 +9,9 @@ import { MushroomModel } from './MushroomModel';
 import { EquipmentModel, HeatMatMount } from './EquipmentModel';
 import { OccupantModel, PlayerAvatar, PlayerState } from './CharacterModels';
 import { NpcAgent } from './NpcAgent';
+import { PropModel } from './PropModel';
+import { OutdoorLightPoolRig } from './OutdoorLightModels';
+import { getDaylightFromSimTime, isOutdoorLightProp } from '../../utils/outdoorProps';
 import { RoomModel, TentModel, DoorwayModel, Doorway, InteriorWallModel, StaircaseModel, ITEM_USER_DATA } from './EnvironmentModels';
 import { getDoorFloorCoords } from '../../utils/roomDoorways';
 import { LabelProjector, LabelLayer, WorldLabel, LabelRegistry } from './ScreenLabels';
@@ -35,7 +38,8 @@ export type HoverTarget =
 export type BuildPreview =
   | { kind: 'wall'; wall: InteriorWall }
   | { kind: 'door'; door: Doorway }
-  | { kind: 'stair'; stair: Staircase };
+  | { kind: 'stair'; stair: Staircase }
+  | { kind: 'prop'; prop: PropItem };
 
 /** Short-lived action popup, anchored at room-floor feet (x, y). */
 export interface FloatingText {
@@ -108,6 +112,8 @@ function focusFor(target: HoverTarget | null | undefined, room: Room): CameraFoc
 // Clicks that end a camera drag are ignored (pixels moved between pointer down and up)
 const DRAG_CLICK_THRESHOLD_PX = 5;
 const MAX_GROW_LIGHTS = 4;
+// Open-world prop render radius around the player (ft) so distant yard objects aren't drawn unnecessarily
+const OPEN_WORLD_PROP_RADIUS_FT = 90;
 
 /**
  * Heading (radians about +Y, 0 = +Z, like the player's `facing`) for a person: toward the item they're working on,
@@ -194,8 +200,10 @@ function ItemNode({
   room,
   tent,
   hour,
+  daylight = 1,
   hovered,
   selected,
+  biome,
   onHover,
   onClickItem,
   onRightClickItem,
@@ -205,8 +213,10 @@ function ItemNode({
   room: Room;
   tent?: Tent;
   hour: number;
+  daylight?: number;
   hovered: boolean;
   selected: boolean;
+  biome?: HouseShellSpec['biome'];
   onHover: GameSceneProps['onHover'];
   onClickItem: GameSceneProps['onClickItem'];
   onRightClickItem: GameSceneProps['onRightClickItem'];
@@ -215,7 +225,7 @@ function ItemNode({
 }) {
   const position = itemWorldPosition(item, room, tent);
   const containerTopY = tent ? tentWorldOrigin(tent, room)[1] + tent.dimensions.height : room.dimensions.height;
-  const ceilingMounted = isCeilingMounted(item, tent ? tent.dimensions.height : room.dimensions.height);
+  const ceilingMounted = item.category !== 'prop' && isCeilingMounted(item, tent ? tent.dimensions.height : room.dimensions.height);
   const hangFt = Math.max(0, containerTopY - (position[1] + item.dimensions.height));
   // Gear with a front (fans) turns toward the middle of its tent or room; items have no stored rotation
   const containerCenter: [number, number] = tent
@@ -257,6 +267,9 @@ function ItemNode({
     // People walk to what they're working on (NpcAgent); they start out facing it (items have no stored rotation)
     const ring = selected ? <HoverRing item={item} color="#fbbf24" /> : hovered ? <HoverRing item={item} /> : null;
     model = <NpcAgent person={item} room={room} tent={tent} home={position} initialYaw={npcFacingYaw(item, position, room, tent, containerCenter)} ring={ring} playerRef={playerRef} />;
+  }
+  else if (item.category === 'prop') {
+    model = <PropModel prop={item as PropItem} biome={biome} daylight={daylight} />;
   }
   else model = <OccupantModel occ={item} />;
 
@@ -325,13 +338,22 @@ function CameraRig({
   // F focuses on what's under the mouse, else on the selection
   const pickFocusRef = useRef<() => CameraFocus | null>(() => null);
   pickFocusRef.current = () => focusFor(hoverTarget, room) || focusFor(selectedTarget, room);
-  // The wheel belongs to the selected item / tent; with nothing selected it zooms the camera
-  const wheelBlockedRef = useRef(!!selectedTarget);
-  wheelBlockedRef.current = !!selectedTarget;
+  // The wheel belongs to selected non-prop items & tents; doors, walls, stairs, and outdoor props let the wheel zoom the camera.
+  const wheelOwnsSelection =
+    !!selectedTarget &&
+    (selectedTarget.kind === 'tent' || (selectedTarget.kind === 'item' && selectedTarget.item.category !== 'prop'));
+  const wheelBlockedRef = useRef(wheelOwnsSelection);
+  wheelBlockedRef.current = wheelOwnsSelection;
+  // Middle-drag slides any selected item (including outdoor props) or tent; otherwise it pans the camera.
+  const panOwnsSelection =
+    !!selectedTarget && (selectedTarget.kind === 'tent' || selectedTarget.kind === 'item');
+  const panBlockedRef = useRef(panOwnsSelection);
+  panBlockedRef.current = panOwnsSelection;
 
   const isDraggingItemRef = useRef<{
     itemId: string;
     tentId?: string;
+    isProp?: boolean;
     itemDims: { length: number; width: number; height: number };
     containerDims: { length: number; width: number; height: number };
     tentOrigin: [number, number];
@@ -386,6 +408,7 @@ function CameraRig({
           isDraggingItemRef.current = {
             itemId: item.id,
             tentId: target.tentId,
+            isProp: item.category === 'prop',
             itemDims: item.dimensions,
             containerDims: container,
             tentOrigin: [tx, tz],
@@ -481,11 +504,15 @@ function CameraRig({
           const localX = worldX - drag.tentOrigin[0];
           const localY = worldZ - drag.tentOrigin[1];
 
-          // Clamp within container
+          // Props may sit anywhere in the surrounding yard; indoor equipment/crops stay inside container bounds
           const halfL = drag.itemDims.length / 2;
           const halfW = drag.itemDims.width / 2;
-          const clampedX = Math.round(Math.max(halfL, Math.min(drag.containerDims.length - halfL, localX)) * 100) / 100;
-          const clampedY = Math.round(Math.max(halfW, Math.min(drag.containerDims.width - halfW, localY)) * 100) / 100;
+          const clampedX = drag.isProp
+            ? Math.round(Math.max(-65, Math.min(drag.containerDims.length + 65, localX)) * 100) / 100
+            : Math.round(Math.max(halfL, Math.min(drag.containerDims.length - halfL, localX)) * 100) / 100;
+          const clampedY = drag.isProp
+            ? Math.round(Math.max(-65, Math.min(drag.containerDims.width + 65, localY)) * 100) / 100
+            : Math.round(Math.max(halfW, Math.min(drag.containerDims.width - halfW, localY)) * 100) / 100;
 
           onUpdateItemPosition(
             drag.itemId,
@@ -538,7 +565,7 @@ function CameraRig({
         return;
       }
 
-      if (target.kind === 'item' && onUpdateItemPosition) {
+      if (target.kind === 'item' && target.item.category !== 'prop' && onUpdateItemPosition) {
         e.preventDefault();
         e.stopPropagation();
 
@@ -594,6 +621,7 @@ function CameraRig({
         cameraYawRef={cameraYawRef}
         room={room}
         wheelBlockedRef={wheelBlockedRef}
+        panBlockedRef={panBlockedRef}
         focusRef={focusRef}
         pickFocusRef={pickFocusRef}
         onFocusChange={f => onCameraFocusChange?.(f ? f.name : null)}
@@ -604,11 +632,29 @@ function CameraRig({
 }
 
 /** Indoor fill + time-of-day sun/sky for outdoor gardens, houses & greenhouses, plus lit grow lights. */
-function SceneLighting({ room, simTime, houseShell }: { room: Room; simTime: number; houseShell?: HouseShellSpec }) {
+function SceneLighting({
+  room,
+  simTime,
+  houseShell,
+  playerRef,
+  selectedId,
+}: {
+  room: Room;
+  simTime: number;
+  houseShell?: HouseShellSpec;
+  playerRef: React.MutableRefObject<PlayerState>;
+  selectedId?: string | null;
+}) {
   const date = new Date(simTime);
   const hour = date.getHours() + date.getMinutes() / 60;
-  const daylight = Math.max(0, Math.sin(((hour - 6) / 12) * Math.PI));
-  const exposed = room.environmentType === 'outdoor_garden' || room.environmentType === 'greenhouse';
+  const daylight = getDaylightFromSimTime(simTime);
+  const p = playerRef.current;
+  const playerOutside =
+    p.x < -0.1 ||
+    p.x > room.dimensions.length + 0.1 ||
+    p.y < -0.1 ||
+    p.y > room.dimensions.width + 0.1;
+  const exposed = playerOutside || room.environmentType === 'outdoor_garden' || room.environmentType === 'greenhouse';
   const growLights: Vec3[] = [];
   const addLights = (items: Item[], tent?: Tent) => {
     for (const it of items) {
@@ -622,6 +668,8 @@ function SceneLighting({ room, simTime, houseShell }: { room: Room; simTime: num
   room.tents.forEach(t => addLights(t.items, t));
   addLights(room.items);
 
+  const outdoorLightProps = room.items.filter((it): it is PropItem => isOutdoorLightProp(it));
+
   const biome = houseShell?.biome || 'temperate_forest';
   const daySkyHex = biome === 'arid_desert' ? '#fcd34d' : biome === 'coastal_pacific' ? '#94a3b8' : '#7dd3fc';
   const sky = exposed
@@ -631,7 +679,7 @@ function SceneLighting({ room, simTime, houseShell }: { room: Room; simTime: num
   return (
     <>
       <color attach="background" args={[sky]} />
-      <fog attach="fog" args={[sky.getStyle(), 44, 130]} />
+      <fog attach="fog" args={[sky.getStyle(), 44, 140]} />
       {/* Image-based fill and reflections; the flat fills are lower than before since the environment adds light */}
       <SceneEnvironment exposed={exposed} daylight={daylight} biome={biome} />
       <hemisphereLight args={['#e0f2fe', '#1c1917', exposed ? 0.2 + daylight * 0.45 : 0.35 + daylight * 0.12]} />
@@ -640,6 +688,12 @@ function SceneLighting({ room, simTime, houseShell }: { room: Room; simTime: num
       {growLights.map((pos, i) => (
         <GrowLightSpot key={i} position={pos} />
       ))}
+      <OutdoorLightPoolRig
+        items={outdoorLightProps}
+        daylight={daylight}
+        playerPos={p}
+        selectedId={selectedId}
+      />
       <ShadowManager />
       <ContactShadowDecal room={room} />
     </>
@@ -821,8 +875,35 @@ const isInGrowSpace = (item: Item) => item.category !== 'person' || !item.dutySt
 function SceneContent(props: GameSceneProps & { labels: WorldLabel[]; labelRegistry: LabelRegistry }) {
   const { room, houseShell, outside, simTime, doorways, hoveredId, buildPreview, playerRef, cameraYawRef, onHover, onClickItem, onClickTent, onClickDoor, onRightClickDoor, onClickWall, onClickStair, onClickFloor, onFloorHover, onRightClickItem, onRightClickTent, labels, labelRegistry } = props;
   const sel = props.selectedTarget;
-  const selectedId = !sel ? null : sel.kind === 'item' ? sel.item.id : sel.kind === 'tent' ? sel.tent.id : null;
+  const selectedId = !sel ? null
+    : sel.kind === 'item' ? sel.item.id
+    : sel.kind === 'tent' ? sel.tent.id
+    : sel.kind === 'door' ? (sel.door.id || sel.door.roomId)
+    : null;
   const hour = new Date(simTime).getHours();
+  const daylight = getDaylightFromSimTime(simTime);
+  const biome = houseShell?.biome || 'temperate_forest';
+  const allDoorOpenings = doorways
+    .filter(d => d.roomId !== 'ADD_ROOM')
+    .map(d => {
+      const c = getDoorFloorCoords(d, room);
+      return { side: d.side, x: c.x, y: c.y };
+    });
+  const exteriorDoors = doorways
+    .filter(d => d.isExterior)
+    .map(d => {
+      const c = getDoorFloorCoords(d, room);
+      return { side: d.side, x: c.x, y: c.y };
+    });
+
+  // Open-world distance check: keep props near the player (or selected/hovered) rendered
+  const isWithinViewRadius = (item: Item) => {
+    if (item.category !== 'prop') return true;
+    if (selectedId === item.id || hoveredId === item.id) return true;
+    const pos = item.position;
+    if (!pos) return true;
+    return Math.hypot(pos.x - playerRef.current.x, pos.y - playerRef.current.y) <= OPEN_WORLD_PROP_RADIUS_FT;
+  };
 
   const handleFloorClick = (e: ThreeEvent<MouseEvent>) => {
     if (e.delta > DRAG_CLICK_THRESHOLD_PX) return;
@@ -835,15 +916,28 @@ function SceneContent(props: GameSceneProps & { labels: WorldLabel[]; labelRegis
 
   return (
     <>
-      <SceneLighting room={room} simTime={simTime} houseShell={houseShell} />
+      <SceneLighting room={room} simTime={simTime} houseShell={houseShell} playerRef={playerRef} selectedId={selectedId} />
       <CameraRig playerRef={playerRef} cameraYawRef={cameraYawRef} room={room} selectedTarget={props.selectedTarget} hoverTarget={props.hoverTarget} onUpdateItemPosition={props.onUpdateItemPosition} onUpdateTentPosition={props.onUpdateTentPosition} onCameraFocusChange={props.onCameraFocusChange} />
-      <RoomModel room={room} houseShell={houseShell} outside={outside} onFloorClick={handleFloorClick} onFloorHover={onFloorHover ? handleFloorMove : undefined} doorSides={doorways.map(d => d.side)} outsideDoorSide={doorways.find(d => d.isExterior)?.side} />
+      <RoomModel
+        room={room}
+        houseShell={houseShell}
+        outside={outside}
+        onFloorClick={handleFloorClick}
+        onFloorHover={onFloorHover ? handleFloorMove : undefined}
+        doorSides={doorways.map(d => d.side)}
+        doorOpenings={allDoorOpenings}
+        exteriorDoors={exteriorDoors}
+        outsideDoorSide={doorways.find(d => d.isExterior)?.side}
+        playerRef={playerRef}
+      />
       {doorways.map((door, idx) => (
         <DoorwayModel
           key={door.id || `${door.side}-${door.roomId}-${idx}`}
           door={door}
           room={room}
+          playerRef={playerRef}
           highlighted={hoveredId === (door.id || door.roomId)}
+          selected={selectedId === (door.id || door.roomId)}
           onClick={onClickDoor}
           onRightClick={onRightClickDoor}
           onHover={d => onHover(d ? { kind: 'door', door: d } : null)}
@@ -878,6 +972,11 @@ function SceneContent(props: GameSceneProps & { labels: WorldLabel[]; labelRegis
       {buildPreview?.kind === 'stair' && (
         <StaircaseModel stair={buildPreview.stair} roomHeight={room.dimensions.height} isPreview />
       )}
+      {buildPreview?.kind === 'prop' && (
+        <group position={[buildPreview.prop.position?.x ?? 0, buildPreview.prop.position?.z ?? 0, buildPreview.prop.position?.y ?? 0]}>
+          <PropModel prop={buildPreview.prop} biome={biome} daylight={daylight} isPreview />
+        </group>
+      )}
       {room.tents.map(tent => (
         <group key={tent.id}>
           {/* Tagged so the follow camera's occlusion fader can fade the tent shell (not its contents) */}
@@ -892,7 +991,7 @@ function SceneContent(props: GameSceneProps & { labels: WorldLabel[]; labelRegis
             />
           </group>
           {tent.items.filter(isInGrowSpace).map(item => (
-            <ItemNode key={item.id} item={item} room={room} tent={tent} hour={hour} hovered={hoveredId === item.id} selected={selectedId === item.id} onHover={onHover} onClickItem={onClickItem} onRightClickItem={onRightClickItem} playerRef={playerRef} />
+            <ItemNode key={item.id} item={item} room={room} tent={tent} hour={hour} daylight={daylight} hovered={hoveredId === item.id} selected={selectedId === item.id} onHover={onHover} onClickItem={onClickItem} onRightClickItem={onRightClickItem} playerRef={playerRef} />
           ))}
           {tent.items.map(item => item.category === 'equipment' && item.type === 'exhaust_fan' && item.exhaustTo === 'outdoors'
             ? <ExhaustDuctModel key={`duct-${item.id}`} eq={item} room={room} tent={tent} />
@@ -908,8 +1007,8 @@ function SceneContent(props: GameSceneProps & { labels: WorldLabel[]; labelRegis
       {room.items.map(item => item.category === 'equipment' && item.type === 'nutrient_reservoir'
         ? <FeedLinesModel key={`feed-${item.id}`} eq={item} room={room} />
         : null)}
-      {room.items.filter(isInGrowSpace).map(item => (
-        <ItemNode key={item.id} item={item} room={room} hour={hour} hovered={hoveredId === item.id} selected={selectedId === item.id} onHover={onHover} onClickItem={onClickItem} onRightClickItem={onRightClickItem} playerRef={playerRef} />
+      {room.items.filter(item => isInGrowSpace(item) && isWithinViewRadius(item)).map(item => (
+        <ItemNode key={item.id} item={item} room={room} hour={hour} daylight={daylight} hovered={hoveredId === item.id} selected={selectedId === item.id} biome={biome} onHover={onHover} onClickItem={onClickItem} onRightClickItem={onRightClickItem} playerRef={playerRef} />
       ))}
       {room.items.map(item => {
         const ductTent = getDuctTargetTent(room, item);

@@ -1,7 +1,13 @@
 import React from 'react';
 import { Home, Check, Trash2, ArrowLeft, Edit3, Sliders, ChevronRight, Dog, Cat, Move, Layers, AlertTriangle, CheckCircle2 } from 'lucide-react';
 import { CropGrowth3DViewer } from '../game3d/CropGrowth3DViewer';
-import { Room, Item, PlantItem, MushroomItem, EquipmentItem, PersonItem, PetItem, PetType, Dimensions, PlantStage } from '../../types/sim';
+import { Room, Item, PlantItem, MushroomItem, EquipmentItem, PersonItem, PetItem, PetType, PropItem, OutdoorLightMode, Dimensions, PlantStage } from '../../types/sim';
+import {
+  PROP_CATALOG,
+  OUTDOOR_LIGHT_COLOR_PRESETS,
+  getDaylightFromSimTime,
+  getEffectiveOutdoorLightOutput,
+} from '../../utils/outdoorProps';
 import { NpcDossier } from '../NpcDossier';
 import { PlantCard } from './PlantCard';
 import { MushroomCard } from './MushroomCard';
@@ -663,6 +669,211 @@ export const ItemPanel: React.FC<ItemSectionProps> = (props) => {
                 <span>Remove Pet</span>
               </button>
             </div>
+          </div>
+        );
+      })()}
+
+      {/* Landscape / Outdoor Prop Editor */}
+      {currentItem.category === 'prop' && (() => {
+        const prop = currentItem as PropItem;
+        const spec = PROP_CATALOG[prop.propType];
+        return (
+          <div className="bg-zinc-950/60 border border-zinc-800 rounded-xl p-4 space-y-4">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <h4 className="text-sm font-bold text-zinc-100 flex items-center gap-2">
+                  <span>{spec.icon}</span>
+                  <span>{spec.label} Properties</span>
+                </h4>
+                <p className="text-[11px] text-zinc-400 mt-0.5">{spec.description}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowDeleteConfirm(true)}
+                className="px-3 py-1.5 rounded-lg bg-rose-600/90 hover:bg-rose-500 text-white text-xs font-bold flex items-center gap-1.5 transition-colors"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Delete {spec.label}</span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              <label className="space-y-1 text-xs">
+                <span className="text-zinc-400 font-medium flex justify-between">
+                  <span>Rotation</span>
+                  <span className="font-mono text-zinc-200">{Math.round(prop.rotationDeg ?? 0)}°</span>
+                </span>
+                <input
+                  type="range"
+                  min={0}
+                  max={360}
+                  step={5}
+                  value={prop.rotationDeg ?? 0}
+                  onChange={e => onUpdateItem({ ...prop, rotationDeg: Number(e.target.value) }, selectedParentTentId)}
+                  className="w-full accent-emerald-500"
+                />
+              </label>
+
+              <label className="space-y-1 text-xs">
+                <span className="text-zinc-400 font-medium flex justify-between">
+                  <span>Scale</span>
+                  <span className="font-mono text-zinc-200">{(prop.scale ?? 1).toFixed(2)}×</span>
+                </span>
+                <input
+                  type="range"
+                  min={0.3}
+                  max={3}
+                  step={0.05}
+                  value={prop.scale ?? 1}
+                  onChange={e => onUpdateItem({ ...prop, scale: Number(e.target.value) }, selectedParentTentId)}
+                  className="w-full accent-emerald-500"
+                />
+              </label>
+
+              {spec.supportsColor && (
+                <label className="space-y-1 text-xs">
+                  <span className="text-zinc-400 font-medium">{spec.isLight ? 'Housing Finish' : 'Wood / Paint Color'}</span>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="color"
+                      value={prop.color || spec.defaultColor || '#7a6048'}
+                      onChange={e => onUpdateItem({ ...prop, color: e.target.value }, selectedParentTentId)}
+                      className="h-8 w-12 rounded bg-zinc-900 border border-zinc-700 cursor-pointer"
+                    />
+                    <span className="text-[11px] font-mono text-zinc-400">{prop.color || spec.defaultColor}</span>
+                  </div>
+                </label>
+              )}
+            </div>
+
+            {spec.isLight && (() => {
+              const lightMode: OutdoorLightMode = prop.lightMode ?? 'auto';
+              const lightColor = prop.lightColor ?? spec.defaultLightColor ?? '#ffd28a';
+              const lightIntensity = prop.lightIntensity ?? spec.defaultLightIntensity ?? 1.0;
+              const daylight = getDaylightFromSimTime(simTime ?? Date.now());
+              const effOutput = getEffectiveOutdoorLightOutput(prop, daylight);
+              const isCurrentlyLit = effOutput > 0.02;
+              const mountZ = prop.position?.z ?? spec.defaultMountHeightFt ?? 0;
+
+              return (
+                <div className="rounded-xl bg-zinc-900/70 border border-zinc-800 p-3.5 space-y-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-amber-200">Outdoor Lighting Controls</span>
+                    <span className={`text-[11px] font-mono px-2 py-0.5 rounded border ${
+                      isCurrentlyLit
+                        ? 'bg-amber-950/60 border-amber-700/60 text-amber-300'
+                        : 'bg-zinc-900 border-zinc-700 text-zinc-400'
+                    }`}>
+                      {isCurrentlyLit ? `ON · ${Math.round(effOutput * 100)}%` : 'OFF'}
+                    </span>
+                  </div>
+
+                  {/* Mode Toggle: Auto (Dusk-to-Dawn) / On / Off */}
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {([
+                      { id: 'auto', label: 'Auto (Dusk–Dawn)' },
+                      { id: 'on', label: 'On' },
+                      { id: 'off', label: 'Off' },
+                    ] as const).map(opt => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => onUpdateItem({ ...prop, lightMode: opt.id }, selectedParentTentId)}
+                        className={`px-2 py-1.5 rounded-lg text-[11px] font-semibold border transition-colors ${
+                          lightMode === opt.id
+                            ? 'bg-amber-500/20 border-amber-500/70 text-amber-200'
+                            : 'bg-zinc-950/60 border-zinc-800 text-zinc-400 hover:text-zinc-200 hover:border-zinc-700'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Light Color + Presets & Brightness */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div className="space-y-2 text-xs">
+                      <span className="text-zinc-400 font-medium block">Light Color</span>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <input
+                          type="color"
+                          value={lightColor}
+                          onChange={e => onUpdateItem({ ...prop, lightColor: e.target.value }, selectedParentTentId)}
+                          className="h-8 w-11 rounded bg-zinc-950 border border-zinc-700 cursor-pointer"
+                        />
+                        {OUTDOOR_LIGHT_COLOR_PRESETS.map(preset => (
+                          <button
+                            key={preset.color}
+                            type="button"
+                            onClick={() => onUpdateItem({ ...prop, lightColor: preset.color }, selectedParentTentId)}
+                            className={`px-2 py-1 rounded-md border text-[10px] font-medium flex items-center gap-1.5 transition-colors ${
+                              lightColor.toLowerCase() === preset.color.toLowerCase()
+                                ? 'border-amber-400 bg-zinc-800 text-zinc-100'
+                                : 'border-zinc-800 bg-zinc-950/70 text-zinc-400 hover:text-zinc-200'
+                            }`}
+                          >
+                            <span
+                              className="w-2.5 h-2.5 rounded-full border border-zinc-600"
+                              style={{ backgroundColor: preset.color }}
+                            />
+                            <span>{preset.label}</span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="space-y-3 text-xs">
+                      <label className="block space-y-1">
+                        <span className="text-zinc-400 font-medium flex justify-between">
+                          <span>Brightness</span>
+                          <span className="font-mono text-zinc-200">{Math.round(lightIntensity * 100)}%</span>
+                        </span>
+                        <input
+                          type="range"
+                          min={0.1}
+                          max={2.0}
+                          step={0.05}
+                          value={lightIntensity}
+                          onChange={e => onUpdateItem({ ...prop, lightIntensity: Number(e.target.value) }, selectedParentTentId)}
+                          className="w-full accent-amber-400"
+                        />
+                      </label>
+
+                      <label className="block space-y-1">
+                        <span className="text-zinc-400 font-medium flex justify-between">
+                          <span>Mounting Height</span>
+                          <span className="font-mono text-zinc-200">{mountZ.toFixed(1)} ft</span>
+                        </span>
+                        <input
+                          type="range"
+                          min={0}
+                          max={Math.max(12, Math.round(room.dimensions.height + 6))}
+                          step={0.2}
+                          value={mountZ}
+                          onChange={e => {
+                            const nextZ = Number(e.target.value);
+                            const pos = prop.position || { x: 0, y: 0, z: 0 };
+                            onUpdateItem({ ...prop, position: { ...pos, z: nextZ } }, selectedParentTentId);
+                          }}
+                          className="w-full accent-emerald-500"
+                        />
+                      </label>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+
+            <label className="block space-y-1 text-xs">
+              <span className="text-zinc-400 font-medium">Notes</span>
+              <input
+                type="text"
+                value={prop.notes || ''}
+                placeholder="Optional note..."
+                onChange={e => onUpdateItem({ ...prop, notes: e.target.value }, selectedParentTentId)}
+                className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-2.5 py-1.5 text-zinc-100 text-xs outline-none focus:border-emerald-500"
+              />
+            </label>
           </div>
         );
       })()}

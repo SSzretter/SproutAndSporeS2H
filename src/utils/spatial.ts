@@ -11,7 +11,7 @@ import { getNutrientCapacityL, getReservoirDimensions, isNutrientReservoir } fro
  * based on its category, equipment type, plant species/stage, or container.
  */
 export function getDefaultItemDimensions(params: {
-  category: 'plant' | 'mushroom' | 'equipment' | 'person' | 'pet';
+  category: 'plant' | 'mushroom' | 'equipment' | 'person' | 'pet' | 'prop';
   type?: string;
   species?: string;
   stage?: string;
@@ -307,7 +307,7 @@ export function describePositionRange(itemDims: Dimensions, containerDims: Dimen
  * within its host container to prevent overlapping and clipping through walls.
  */
 export function getDefaultSpatialPosition(
-  category: 'tent' | 'plant' | 'mushroom' | 'equipment' | 'person' | 'pet',
+  category: 'tent' | 'plant' | 'mushroom' | 'equipment' | 'person' | 'pet' | 'prop',
   containerDimensions: Dimensions,
   index: number = 0,
   equipmentType?: string

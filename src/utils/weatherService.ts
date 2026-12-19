@@ -1,5 +1,6 @@
 import { OutsideConditions, OutdoorLocation, WeatherType } from '../types/sim';
 import { fahrenheitToCelsius, simulateOutsideConditions } from './physics';
+import { pruneLocalCache } from './localCache';
 
 // Fallback lookup table for popular US Zip codes in case of offline/network block
 const COMMON_ZIP_DATABASE: Record<string, { city: string; state: string; lat: number; lon: number }> = {
@@ -39,6 +40,7 @@ export interface CachedWeatherPackage {
 
 const CACHE_KEY_PREFIX = 'sprout_spore_weather_cache_v3_';
 const GEO_CACHE_PREFIX = 'sprout_spore_geo_v3_';
+const MAX_WEATHER_CACHE_ENTRIES = 12;
 
 /**
  * Resolves a US Zip code to city, state, and geographic coordinates
@@ -183,39 +185,36 @@ export async function getCachedHourlyWeather(
 
   const cacheKey = `${CACHE_KEY_PREFIX}${lat.toFixed(2)}_${lon.toFixed(2)}_m${simMonth}`;
   const cachedStr = localStorage.getItem(cacheKey);
+  let stalePkg: CachedWeatherPackage | null = null;
 
-  // Check if cache exists and is fresh
-  if (cachedStr && !forceRefresh) {
+  // Historical weather does not change, so cached Open-Meteo entries never expire.
+  if (cachedStr) {
     try {
       const parsed: CachedWeatherPackage = JSON.parse(cachedStr);
-      const ageMs = Date.now() - parsed.fetchedAt;
-      if (ageMs < 1000 * 60 * 60 * 12 && parsed.hourly && parsed.hourly.length > 0 && parsed.month === simMonth) {
-        return parsed;
+      if (parsed.hourly && parsed.hourly.length > 0 && parsed.month === simMonth) {
+        stalePkg = parsed;
+        if (!forceRefresh && parsed.source === 'Open-Meteo') {
+          return parsed;
+        }
       }
     } catch (e) {
       // cache corrupted
     }
   }
 
-  // Determine whether to use Open-Meteo Archive API (for past months like August)
-  // or Open-Meteo Forecast API (for current real-time month)
-  const realDate = new Date();
-  const realMonth = realDate.getMonth() + 1;
-  const isHistoricalMonth = simMonth !== realMonth;
-
-  let fetchUrl = '';
-  if (isHistoricalMonth) {
-    const archiveYear = 2024;
-    const startDay = Math.max(1, simDay - 3);
-    const endDay = Math.min(28, simDay + 3);
-    const startStr = `${archiveYear}-${String(simMonth).padStart(2, '0')}-${String(startDay).padStart(2, '0')}`;
-    const endStr = `${archiveYear}-${String(simMonth).padStart(2, '0')}-${String(endDay).padStart(2, '0')}`;
-    // CRITICAL: &timezone=auto ensures returned timestamps match local solar time
-    fetchUrl = `https://archive-api.open-meteo.com/v1/archive?latitude=${lat}&longitude=${lon}&start_date=${startStr}&end_date=${endStr}&hourly=temperature_2m,relative_humidity_2m,weather_code,surface_pressure,wind_speed_10m&temperature_unit=fahrenheit&wind_speed_unit=mph&timezone=auto`;
-  } else {
-    // Current month forecast with auto timezone
-    fetchUrl = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&hourly=temperature_2m,relative_humidity_2m,weather_code,surface_pressure,wind_speed_10m&temperature_unit=fahrenheit&wind_speed_unit=mph&forecast_days=7&timezone=auto`;
-  }
+  // Always request completed historical weather from Open-Meteo's Archive API
+  // so every location/month is immutable and can be cached permanently.
+  const nowMs = Date.now();
+  const realDate = new Date(nowMs);
+  const simYear = simDate.getFullYear();
+  const safePastCutoff = nowMs - 3 * 24 * 60 * 60 * 1000;
+  const archiveYear = simTime <= safePastCutoff ? simYear : realDate.getFullYear() - 1;
+  const startDay = Math.max(1, simDay - 3);
+  const endDay = Math.min(28, simDay + 3);
+  const startStr = `${archiveYear}-${String(simMonth).padStart(2, '0')}-${String(startDay).padStart(2, '0')}`;
+  const endStr = `${archiveYear}-${String(simMonth).padStart(2, '0')}-${String(endDay).padStart(2, '0')}`;
+  // CRITICAL: &timezone=auto ensures returned timestamps match local solar time
+  const fetchUrl = `https://archive-api.open-meteo.com/v1/archive?latitude=${lat}&longitude=${lon}&start_date=${startStr}&end_date=${endStr}&hourly=temperature_2m,relative_humidity_2m,weather_code,surface_pressure,wind_speed_10m&temperature_unit=fahrenheit&wind_speed_unit=mph&timezone=auto`;
 
   try {
     const res = await fetch(fetchUrl);
@@ -283,15 +282,26 @@ export async function getCachedHourlyWeather(
 
         try {
           localStorage.setItem(cacheKey, JSON.stringify(pkg));
+          pruneLocalCache(CACHE_KEY_PREFIX, MAX_WEATHER_CACHE_ENTRIES);
         } catch (err) {
-          console.warn('Could not cache weather in localStorage:', err);
+          pruneLocalCache(CACHE_KEY_PREFIX, Math.max(1, Math.floor(MAX_WEATHER_CACHE_ENTRIES / 2)));
+          try {
+            localStorage.setItem(cacheKey, JSON.stringify(pkg));
+          } catch {
+            console.warn('Could not cache weather in localStorage:', err);
+          }
         }
 
         return pkg;
       }
     }
   } catch (err) {
-    console.warn('Open-Meteo API request failed, generating seasonal physics series:', err);
+    console.warn('Open-Meteo API request failed, using cached weather if available:', err);
+  }
+
+  // Prefer previously downloaded weather for this area over synthetic data
+  if (stalePkg) {
+    return stalePkg;
   }
 
   // Graceful fallback: synthesize 7-day hourly weather series using physical seasonal equations

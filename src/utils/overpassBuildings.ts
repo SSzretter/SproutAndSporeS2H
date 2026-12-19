@@ -1,3 +1,5 @@
+import { readLocalCache, writeLocalCache } from './localCache';
+
 export interface OsmBuildingFootprint {
   id: number;
   polygon: [number, number][]; // [lat, lon][]
@@ -19,9 +21,12 @@ const OVERPASS_ENDPOINTS = [
   'https://lz4.overpass-api.de/api/interpreter'
 ];
 
-// Simple in-memory cache of fetched bounding cells so panning doesn't re-query Overpass unnecessarily
-const boundsCache = new Map<string, { ts: number; buildings: OsmBuildingFootprint[] }>();
-const CACHE_TTL_MS = 5 * 60 * 1000;
+// In-memory + permanent (bounded) localStorage cache of fetched building cells so Overpass is never re-queried
+const boundsCache = new Map<string, OsmBuildingFootprint[]>();
+const BOUNDS_CACHE_PREFIX = 'ss_buildings_v1_';
+const POINT_CACHE_PREFIX = 'ss_building_pt_v1_';
+const MAX_PERSISTED_BOUNDS = 30;
+const MAX_PERSISTED_POINTS = 50;
 
 function roundCoord(n: number, step = 0.0025): string {
   return (Math.round(n / step) * step).toFixed(4);
@@ -341,8 +346,13 @@ export async function fetchBuildingsInBounds(
 
   const cacheKey = `${roundCoord(south)}:${roundCoord(west)}:${roundCoord(north)}:${roundCoord(east)}`;
   const cached = boundsCache.get(cacheKey);
-  if (cached && Date.now() - cached.ts < CACHE_TTL_MS) {
-    return cached.buildings;
+  if (cached) {
+    return cached;
+  }
+  const persisted = readLocalCache<OsmBuildingFootprint[]>(BOUNDS_CACHE_PREFIX, cacheKey);
+  if (persisted && Array.isArray(persisted.data)) {
+    boundsCache.set(cacheKey, persisted.data);
+    return persisted.data;
   }
 
   const query = `[out:json][timeout:10];way["building"](${south.toFixed(5)},${west.toFixed(5)},${north.toFixed(5)},${east.toFixed(5)});out body geom 450;`;
@@ -355,12 +365,13 @@ export async function fetchBuildingsInBounds(
     if (parsed) buildings.push(parsed);
   }
 
-  // Bound cache size
-  if (boundsCache.size > 40) {
+  // Bound in-memory cache size
+  if (boundsCache.size > 60) {
     const firstKey = boundsCache.keys().next().value;
     if (firstKey) boundsCache.delete(firstKey);
   }
-  boundsCache.set(cacheKey, { ts: Date.now(), buildings });
+  boundsCache.set(cacheKey, buildings);
+  writeLocalCache(BOUNDS_CACHE_PREFIX, cacheKey, buildings, MAX_PERSISTED_BOUNDS);
   return buildings;
 }
 
@@ -398,7 +409,14 @@ export async function findBuildingAtPoint(
   }
   if (nearestLocal) return nearestLocal;
 
-  // 2. Targeted Overpass query around clicked point (24m radius)
+  // 2. Check persisted point cache (~11 m grid) permanently before hitting Overpass
+  const ptKey = `${lat.toFixed(4)}:${lon.toFixed(4)}`;
+  const persistedPt = readLocalCache<OsmBuildingFootprint | null>(POINT_CACHE_PREFIX, ptKey);
+  if (persistedPt && persistedPt.data) {
+    return persistedPt.data;
+  }
+
+  // 3. Targeted Overpass query around clicked point (24m radius)
   const query = `[out:json][timeout:8];way["building"](around:24,${lat.toFixed(6)},${lon.toFixed(6)});out body geom 12;`;
   const elements = await runOverpassQuery(query, signal);
   if (!elements || elements.length === 0) return null;
@@ -411,7 +429,10 @@ export async function findBuildingAtPoint(
 
   // Prefer polygon that strictly contains the clicked point
   const containing = candidates.find(b => isPointInPolygon(lat, lon, b.polygon));
-  if (containing) return containing;
+  if (containing) {
+    writeLocalCache(POINT_CACHE_PREFIX, ptKey, containing, MAX_PERSISTED_POINTS);
+    return containing;
+  }
 
   // Otherwise pick the closest building within 22m
   let best: OsmBuildingFootprint | null = null;
@@ -422,6 +443,9 @@ export async function findBuildingAtPoint(
       bestDist = d;
       best = b;
     }
+  }
+  if (best) {
+    writeLocalCache(POINT_CACHE_PREFIX, ptKey, best, MAX_PERSISTED_POINTS);
   }
   return best;
 }

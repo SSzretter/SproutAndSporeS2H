@@ -171,20 +171,20 @@ function Instanced({ src, groups }: { src: string; groups: Record<string, Placem
 }
 
 /** One prop (a node, or the whole file when `node` is omitted) at real size, base on the ground. */
-function PropModel({ src, node, scale = 1 }: { src: string; node?: string; scale?: number }) {
+export function InteractiveGLBProp({ src, node, scale = 1, interactive = true }: { src: string; node?: string; scale?: number; interactive?: boolean }) {
   const gltf = useGLTF(src) as unknown as { scene: THREE.Group };
   const obj = useMemo(() => {
     const source = node ? gltf.scene.getObjectByName(node) : gltf.scene;
     if (!source) throw new Error(`${src}: no node ${node}`);
     const o = source.clone(true);
     o.position.set(0, 0, 0);
-    o.traverse(c => { c.raycast = () => null; });
+    if (!interactive) o.traverse(c => { c.raycast = () => null; });
     const k = scale * M_TO_FT;
     o.scale.setScalar(k);
     o.updateMatrixWorld(true);
     o.position.y = -new THREE.Box3().setFromObject(o).min.y;
     return o;
-  }, [gltf, node, src, scale]);
+  }, [gltf, node, src, scale, interactive]);
   return <primitive object={obj} />;
 }
 
@@ -192,7 +192,7 @@ function Prop({ src, node, x, z, y = 0, yaw = 0, scale = 1 }: { src: string; nod
   return (
     <group position={[x, y, z]} rotation={[0, yaw, 0]}>
       <AssetSlot fallback={null}>
-        <PropModel src={src} node={node} scale={scale} />
+        <InteractiveGLBProp src={src} node={node} scale={scale} interactive={false} />
       </AssetSlot>
     </group>
   );
@@ -220,8 +220,6 @@ function GroundPatch({ r, surface, lift }: { r: Rect; surface: SurfaceKind; lift
     </mesh>
   );
 }
-
-type TreeKind = 'broadleaf' | 'pine' | 'palm' | 'desert';
 
 export const BIOME_VISUALS: Record<
   ClimateBiome,
@@ -329,7 +327,23 @@ function crownGeometry(seed: number) {
 }
 const CROWN_GEOS = [11, 23, 37, 41].map(crownGeometry);
 
-function Tree({ x, z, seed, kind = 'broadleaf' }: { x: number; z: number; seed: number; kind?: TreeKind }) {
+export type TreeKind = 'broadleaf' | 'pine' | 'palm' | 'desert';
+
+export function Tree({
+  x = 0,
+  z = 0,
+  seed,
+  kind = 'broadleaf',
+  scale = 1,
+  interactive = false,
+}: {
+  x?: number;
+  z?: number;
+  seed: number;
+  kind?: TreeKind;
+  scale?: number;
+  interactive?: boolean;
+}) {
   const parts = useMemo(() => {
     const rng = createRng(seed);
     const height = 9 + rng() * 9;
@@ -356,15 +370,17 @@ function Tree({ x, z, seed, kind = 'broadleaf' }: { x: number; z: number; seed: 
       mat: PALM_MATS[i % PALM_MATS.length]
     }));
     const cactusH = 4.5 + rng() * 4.5;
-    return { height, girth, blobs, pineTiers, palmFronds, cactusH, yaw: rng() * Math.PI * 2 };
-  }, [seed]);
+    return { height, girth, blobs, pineTiers, palmFronds, cactusH, yaw: interactive ? 0 : rng() * Math.PI * 2 };
+  }, [seed, interactive]);
+
+  const noRay = interactive ? undefined : () => null;
 
   if (kind === 'pine') {
     return (
-      <group position={[x, 0, z]} rotation={[0, parts.yaw, 0]}>
-        <mesh geometry={TRUNK_GEO} material={BARK_MAT} position={[0, 4.5, 0]} scale={[0.42, 9, 0.42]} raycast={() => null} />
+      <group position={[x, 0, z]} rotation={[0, parts.yaw, 0]} scale={[scale, scale, scale]}>
+        <mesh geometry={TRUNK_GEO} material={BARK_MAT} position={[0, 4.5, 0]} scale={[0.42, 9, 0.42]} raycast={noRay} />
         {parts.pineTiers.map((t, i) => (
-          <mesh key={i} geometry={CONE_GEO} material={t.mat} position={[0, t.y, 0]} scale={[t.r, t.h, t.r]} raycast={() => null} />
+          <mesh key={i} geometry={CONE_GEO} material={t.mat} position={[0, t.y, 0]} scale={[t.r, t.h, t.r]} raycast={noRay} />
         ))}
       </group>
     );
@@ -373,11 +389,11 @@ function Tree({ x, z, seed, kind = 'broadleaf' }: { x: number; z: number; seed: 
   if (kind === 'palm') {
     const h = parts.height + 2;
     return (
-      <group position={[x, 0, z]} rotation={[0, parts.yaw, 0]}>
-        <mesh geometry={TRUNK_GEO} material={PALM_TRUNK_MAT} position={[0, h / 2, 0]} scale={[0.38, h, 0.45]} raycast={() => null} />
+      <group position={[x, 0, z]} rotation={[0, parts.yaw, 0]} scale={[scale, scale, scale]}>
+        <mesh geometry={TRUNK_GEO} material={PALM_TRUNK_MAT} position={[0, h / 2, 0]} scale={[0.38, h, 0.45]} raycast={noRay} />
         {parts.palmFronds.map((f, i) => (
           <group key={i} position={[0, h, 0]} rotation={[0, f.yaw, 0]}>
-            <mesh geometry={FROND_GEO} material={f.mat} position={[0, -0.2, 1.8]} rotation={[f.tilt, 0, 0]} raycast={() => null} />
+            <mesh geometry={FROND_GEO} material={f.mat} position={[0, -0.2, 1.8]} rotation={[f.tilt, 0, 0]} raycast={noRay} />
           </group>
         ))}
       </group>
@@ -387,116 +403,21 @@ function Tree({ x, z, seed, kind = 'broadleaf' }: { x: number; z: number; seed: 
   if (kind === 'desert') {
     const ch = parts.cactusH;
     return (
-      <group position={[x, 0, z]} rotation={[0, parts.yaw, 0]}>
-        <mesh geometry={CACTUS_GEO} material={CACTUS_MAT} position={[0, ch / 2, 0]} scale={[0.9, ch, 0.9]} raycast={() => null} />
-        <mesh geometry={CACTUS_GEO} material={CACTUS_MAT} position={[1.05, ch * 0.56, 0]} scale={[0.6, ch * 0.38, 0.6]} raycast={() => null} />
-        <mesh geometry={CACTUS_GEO} material={CACTUS_MAT} position={[0.55, ch * 0.42, 0]} rotation={[0, 0, Math.PI / 2]} scale={[0.5, 1.0, 0.5]} raycast={() => null} />
-        <mesh geometry={CACTUS_GEO} material={CACTUS_MAT} position={[-0.95, ch * 0.44, 0]} scale={[0.55, ch * 0.34, 0.55]} raycast={() => null} />
-        <mesh geometry={CACTUS_GEO} material={CACTUS_MAT} position={[-0.5, ch * 0.32, 0]} rotation={[0, 0, Math.PI / 2]} scale={[0.45, 0.9, 0.45]} raycast={() => null} />
+      <group position={[x, 0, z]} rotation={[0, parts.yaw, 0]} scale={[scale, scale, scale]}>
+        <mesh geometry={CACTUS_GEO} material={CACTUS_MAT} position={[0, ch / 2, 0]} scale={[0.9, ch, 0.9]} raycast={noRay} />
+        <mesh geometry={CACTUS_GEO} material={CACTUS_MAT} position={[1.05, ch * 0.56, 0]} scale={[0.6, ch * 0.38, 0.6]} raycast={noRay} />
+        <mesh geometry={CACTUS_GEO} material={CACTUS_MAT} position={[0.55, ch * 0.42, 0]} rotation={[0, 0, Math.PI / 2]} scale={[0.5, 1.0, 0.5]} raycast={noRay} />
+        <mesh geometry={CACTUS_GEO} material={CACTUS_MAT} position={[-0.95, ch * 0.44, 0]} scale={[0.55, ch * 0.34, 0.55]} raycast={noRay} />
+        <mesh geometry={CACTUS_GEO} material={CACTUS_MAT} position={[-0.5, ch * 0.32, 0]} rotation={[0, 0, Math.PI / 2]} scale={[0.45, 0.9, 0.45]} raycast={noRay} />
       </group>
     );
   }
 
   return (
-    <group position={[x, 0, z]} rotation={[0, parts.yaw, 0]}>
-      <mesh geometry={TRUNK_GEO} material={BARK_MAT} position={[0, (parts.height + 2) / 2, 0]} scale={[parts.girth, parts.height + 2, parts.girth]} raycast={() => null} />
+    <group position={[x, 0, z]} rotation={[0, parts.yaw, 0]} scale={[scale, scale, scale]}>
+      <mesh geometry={TRUNK_GEO} material={BARK_MAT} position={[0, (parts.height + 2) / 2, 0]} scale={[parts.girth, parts.height + 2, parts.girth]} raycast={noRay} />
       {parts.blobs.map((b, i) => (
-        <mesh key={i} geometry={b.geo} material={b.mat} position={b.pos} scale={[b.scale, b.scale * 0.85, b.scale]} raycast={() => null} />
-      ))}
-    </group>
-  );
-}
-
-/**
- * Multi-part exterior house silhouette rendered outside an outdoor yard's exterior doorway
- * so the player sees the house standing on the lot behind them.
- */
-export function HouseBackdrop({
-  houseShell,
-  anchorX,
-  anchorZ,
-  side
-}: {
-  houseShell: HouseShellSpec;
-  anchorX: number;
-  anchorZ: number;
-  side: WallSide;
-}) {
-  const bL = houseShell.footprintLengthFt;
-  const bW = houseShell.footprintWidthFt;
-  const wallH = houseShell.stories === 2 ? 18.5 : 9.5;
-  const isFlatRoof = houseShell.style === 'adobe' || houseShell.style === 'townhouse';
-  const roofH = isFlatRoof ? 1.2 : Math.max(3.5, Math.min(8.5, bW * houseShell.roofPitch * 0.5));
-
-  // Position center of house just outside the yard doorway wall
-  const gap = 3.5;
-  let cx = anchorX;
-  let cz = anchorZ;
-  let rotY = 0;
-  if (side === 'left') {
-    cx = -gap - bW / 2;
-    cz = anchorZ;
-    rotY = Math.PI / 2;
-  } else if (side === 'right') {
-    cx = anchorX + gap + bW / 2;
-    cz = anchorZ;
-    rotY = -Math.PI / 2;
-  } else if (side === 'back') {
-    cx = anchorX;
-    cz = -gap - bW / 2;
-    rotY = 0;
-  } else {
-    cx = anchorX;
-    cz = anchorZ + gap + bW / 2;
-    rotY = Math.PI;
-  }
-
-  return (
-    <group position={[cx, 0, cz]} rotation={[0, rotY, 0]}>
-      {/* Foundation */}
-      <mesh position={[0, 0.35, 0]} raycast={() => null}>
-        <boxGeometry args={[bL + 0.5, 0.7, bW + 0.5]} />
-        <meshStandardMaterial color="#52525b" roughness={0.95} />
-      </mesh>
-      {/* Main House Volume */}
-      <mesh position={[0, 0.7 + wallH / 2, 0]} raycast={() => null}>
-        <boxGeometry args={[bL, wallH, bW]} />
-        <meshStandardMaterial color={houseShell.sidingColor} roughness={0.85} />
-      </mesh>
-      {/* Trim Fascia */}
-      <mesh position={[0, 0.7 + wallH, 0]} raycast={() => null}>
-        <boxGeometry args={[bL + 0.6, 0.45, bW + 0.6]} />
-        <meshStandardMaterial color={houseShell.trimColor} roughness={0.7} />
-      </mesh>
-      {/* Roof */}
-      {isFlatRoof ? (
-        <mesh position={[0, 0.7 + wallH + roofH / 2, 0]} raycast={() => null}>
-          <boxGeometry args={[bL + 0.5, roofH, bW + 0.5]} />
-          <meshStandardMaterial color={houseShell.roofColor} roughness={0.9} />
-        </mesh>
-      ) : (
-        <mesh
-          position={[0, 0.7 + wallH + roofH / 2, 0]}
-          rotation={[0, Math.PI / 4, 0]}
-          scale={[bL + 1.0, roofH, bW + 1.0]}
-          raycast={() => null}
-        >
-          <coneGeometry args={[Math.SQRT1_2, 1, 4]} />
-          <meshStandardMaterial color={houseShell.roofColor} roughness={0.9} flatShading />
-        </mesh>
-      )}
-      {/* Windows on front facade facing yard */}
-      {[-bL * 0.28, bL * 0.28].map((wx, i) => (
-        <group key={i} position={[wx, 4.6, bW / 2 + 0.08]}>
-          <mesh raycast={() => null}>
-            <boxGeometry args={[3.4, 4.2, 0.14]} />
-            <meshStandardMaterial color={houseShell.trimColor} roughness={0.6} />
-          </mesh>
-          <mesh position={[0, 0, 0.04]} raycast={() => null}>
-            <boxGeometry args={[2.7, 3.5, 0.12]} />
-            <meshStandardMaterial color="#93c5fd" emissive="#fef3c7" emissiveIntensity={0.2} roughness={0.15} metalness={0.3} />
-          </mesh>
-        </group>
+        <mesh key={i} geometry={b.geo} material={b.mat} position={b.pos} scale={[b.scale, b.scale * 0.85, b.scale]} raycast={noRay} />
       ))}
     </group>
   );
@@ -504,7 +425,7 @@ export function HouseBackdrop({
 
 /**
  * Biome-aware exterior grounds rendered around indoor houses & greenhouses so indoor rooms
- * sit in a living real-world yard with trees, walkways, and horizon instead of a black void.
+ * sit in a living real-world yard. Clicking empty ground works for placing outdoor props and deselecting.
  */
 export function HouseExteriorGrounds({
   L,
@@ -512,7 +433,9 @@ export function HouseExteriorGrounds({
   houseShell,
   outsideDoorSide,
   groundY = 0,
-  shellBounds
+  shellBounds,
+  onGroundClick,
+  onGroundHover,
 }: {
   L: number;
   W: number;
@@ -520,11 +443,11 @@ export function HouseExteriorGrounds({
   outsideDoorSide?: WallSide;
   groundY?: number;
   shellBounds?: { minX: number; maxX: number; minZ: number; maxZ: number };
+  onGroundClick?: (e: any) => void;
+  onGroundHover?: (e: any) => void;
 }) {
   const biome: ClimateBiome = houseShell?.biome || 'temperate_forest';
   const vis = BIOME_VISUALS[biome];
-  const shellL = Math.max(houseShell?.footprintLengthFt ?? L + 8, L + 1.5);
-  const shellW = Math.max(houseShell?.footprintWidthFt ?? W + 8, W + 1.5);
   const cutMinX = shellBounds?.minX ?? 0;
   const cutMaxX = shellBounds?.maxX ?? L;
   const cutMinZ = shellBounds?.minZ ?? 0;
@@ -534,27 +457,7 @@ export function HouseExteriorGrounds({
   const cutCx = (cutMinX + cutMaxX) / 2;
   const cutCz = (cutMinZ + cutMaxZ) / 2;
 
-  const plan = useMemo(() => {
-    const seed = houseShell?.seed ?? hashString(`${L}x${W}|${biome}`);
-    const rng = createRng(seed);
-    const margin = 52;
-    const area = { x0: -margin, z0: -margin, x1: L + margin, z1: W + margin };
-    const safeClear = (x: number, z: number) => {
-      const dx = Math.max(-4 - x, x - (L + 4), 0);
-      const dz = Math.max(-4 - z, z - (W + 4), 0);
-      const gap = Math.hypot(dx, dz);
-      const halfSpan = Math.max(shellL, shellW) * 0.55;
-      return gap > Math.max(10, halfSpan - Math.min(L, W) * 0.3) && gap < margin - 4;
-    };
-    const trees = scatter(rng, 14, area, safeClear, [0.95, 1.15]).map((p, i) => ({
-      ...p,
-      seed: seed + i * 97
-    }));
-    const boulders = scatter(rng, 4, area, safeClear, [0.7, 1.3]);
-    return { trees, boulders };
-  }, [L, W, biome, houseShell?.seed, shellL, shellW]);
-
-  const maps = useSurfaceMaps(vis.groundSurface, L + 120, W + 120);
+  const maps = useSurfaceMaps(vis.groundSurface, L + 160, W + 160);
   const doorSide = outsideDoorSide || 'left';
   const walkwayPos: [number, number, number] =
     doorSide === 'left' ? [-14, 0.02, W / 2]
@@ -565,7 +468,7 @@ export function HouseExteriorGrounds({
     doorSide === 'left' || doorSide === 'right' ? [26, 4.5] : [4.5, 26];
 
   const isBasementCutout = groundY > 0.1;
-  const margin = 60;
+  const margin = 80;
 
   return (
     <group position={[0, groundY, 0]}>
@@ -590,8 +493,13 @@ export function HouseExteriorGrounds({
           </mesh>
         </>
       ) : (
-        <mesh rotation={[-Math.PI / 2, 0, 0]} position={[L / 2, -0.04, W / 2]} raycast={() => null}>
-          <planeGeometry args={[L + 120, W + 120]} />
+        <mesh
+          rotation={[-Math.PI / 2, 0, 0]}
+          position={[L / 2, -0.04, W / 2]}
+          onClick={onGroundClick}
+          onPointerMove={onGroundHover}
+        >
+          <planeGeometry args={[L + 160, W + 160]} />
           <meshStandardMaterial
             color={vis.groundTint}
             map={maps?.map ?? null}
@@ -611,14 +519,6 @@ export function HouseExteriorGrounds({
           <meshStandardMaterial color={vis.drivewayColor} roughness={0.95} />
         </mesh>
       )}
-
-      {/* Biome Trees & Boulders */}
-      {plan.trees.map((t, i) => (
-        <Tree key={i} x={t.x} z={t.z} seed={t.seed} kind={vis.treeKind} />
-      ))}
-      {plan.boulders.map((b, i) => (
-        <Prop key={`b-${i}`} src={OUTDOOR_URLS.boulder} x={b.x} z={b.z} yaw={b.yaw} scale={b.scale} />
-      ))}
     </group>
   );
 }
@@ -661,35 +561,9 @@ export function GardenSurroundings({
     const tuftsOut = scatter(rng, Math.round(ringArea * 0.07), outer, beyondFence, [1.2, 2.2]);
     const dandelions = scatter(rng, Math.round(area * 0.02) + 3, lawnArea, (x, z) => inYard(x, z) && free(x, z, 0.3), [1, 1.3]);
 
-    // Ferns along the inside of the fence, shrubs in its corners
+    // Ferns along the inside of the fence (ground clutter only; shrubs/planters/hose/trees/fences are real PropItems)
     const fenceBand = (x: number, z: number) => inYard(x, z) && (x < 1.4 || x > L - 1.4 || z < 1.4 || z > W - 1.4) && free(x, z, 0.8);
     const ferns = scatter(rng, Math.round((L + W) * 0.25), lawnArea, fenceBand, [0.8, 1.2]);
-    const shrubs = ([[1.2, 1.2], [L - 1.2, 1.2], [1.2, W - 1.2], [L - 1.2, W - 1.2]] as const)
-      .filter(([x, z]) => free(x, z, 0.8))
-      .map(([x, z]) => ({ x, z, yaw: rng() * Math.PI * 2, scale: 1.6 + rng() * 0.6 }));
-
-    // Two planter boxes along the wall opposite the exterior door, where free
-    const planters: Placement[] = [];
-    if (outsideDoorSide) {
-      const opposite = { left: 'right', right: 'left', back: 'front', front: 'back' }[outsideDoorSide] as WallSide;
-      const d = doorAnchor(opposite, L, W);
-      for (const off of [-5, 5]) {
-        const x = d.nx === 0 ? d.x + off : d.x + d.nx * 1.4;
-        const z = d.nx === 0 ? d.z + d.nz * 1.4 : d.z + off;
-        if (inYard(x, z) && free(x, z, 1.6)) planters.push({ x, z, yaw: d.nx === 0 ? 0 : Math.PI / 2, scale: 1 });
-      }
-    }
-    const sprinkler = scatter(rng, 1, { x0: L * 0.25, z0: W * 0.25, x1: L * 0.75, z1: W * 0.75 }, (x, z) => free(x, z, 1.2), [1, 1])[0];
-
-    // Landmarks and trees beyond the fence
-    const corners = [[-4, -5], [L + 5, -3.5], [-3.5, W + 4.5], [L + 4, W + 5]] as const;
-    const pick = (i: number) => corners[(hashString(room.id) + i) % 4];
-    const trees = scatter(rng, 9, { x0: -YARD_MARGIN, z0: -YARD_MARGIN, x1: L + YARD_MARGIN, z1: W + YARD_MARGIN },
-      (x, z) => {
-        const dx = Math.max(-x, x - L, 0), dz = Math.max(-z, z - W, 0);
-        const gap = Math.hypot(dx, dz);
-        return gap > 9 && gap < YARD_MARGIN - 6;
-      }, [1, 1]).map((p, i) => ({ ...p, seed: hashString(`${room.id}|tree|${i}`) }));
 
     return {
       layout,
@@ -697,18 +571,11 @@ export function GardenSurroundings({
       sprigs: byVariant(rng, sprigsIn, SPRIGS),
       dandelions: byVariant(rng, dandelions, DANDELIONS),
       ferns: byVariant(rng, ferns, FERNS),
-      shrubs,
-      planters,
-      sprinkler,
-      boulder: pick(0),
-      stump: pick(2),
-      trees,
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [layoutKey]);
 
   const { layout } = plan;
-  const doorAnchorPt = outsideDoorSide ? doorAnchor(outsideDoorSide, L, W) : null;
   return (
     <group>
       <YardLawn L={L} W={W} biome={biome} />
@@ -720,33 +587,6 @@ export function GardenSurroundings({
       {biome !== 'arid_desert' && <Instanced src={OUTDOOR_URLS.dandelion} groups={plan.dandelions} />}
       {(biome === 'temperate_forest' || biome === 'coastal_pacific' || biome === 'subtropical') && (
         <Instanced src={OUTDOOR_URLS.fern} groups={plan.ferns} />
-      )}
-      <Instanced src={OUTDOOR_URLS.shrub} groups={{ shrub_04: plan.shrubs }} />
-
-      {plan.planters.map((p, i) => <Prop key={i} src={OUTDOOR_URLS.planter} x={p.x} z={p.z} yaw={p.yaw} />)}
-      {plan.sprinkler && <Prop src={OUTDOOR_URLS.sprinkler} x={plan.sprinkler.x} z={plan.sprinkler.z} yaw={plan.sprinkler.yaw} />}
-      {layout.hoseSpot && (
-        <group position={[layout.hoseSpot.x, 0, layout.hoseSpot.z]} rotation={[0, layout.hoseSpot.yaw, 0]}>
-          {/* Wooden post carrying the hose reel */}
-          <mesh position={[0, 1.75, 0]} raycast={() => null}>
-            <boxGeometry args={[0.32, 3.5, 0.32]} />
-            <meshStandardMaterial color="#7c5a3a" roughness={0.95} />
-          </mesh>
-          <Prop src={OUTDOOR_URLS.hoseReel} x={0} z={0.16} y={1.5} yaw={-Math.PI / 2} />
-          <Prop src={OUTDOOR_URLS.wateringCan} x={0.9} z={0.5} yaw={0.6} />
-        </group>
-      )}
-
-      <Prop src={OUTDOOR_URLS.boulder} x={plan.boulder[0]} z={plan.boulder[1]} yaw={1.1} scale={0.7} />
-      <Prop src={OUTDOOR_URLS.stump} x={plan.stump[0]} z={plan.stump[1]} yaw={2.3} />
-      {plan.trees.map((t, i) => <Tree key={i} x={t.x} z={t.z} seed={t.seed} kind={vis.treeKind} />)}
-      {houseShell && outsideDoorSide && doorAnchorPt && (
-        <HouseBackdrop
-          houseShell={houseShell}
-          anchorX={outsideDoorSide === 'left' ? 0 : outsideDoorSide === 'right' ? L : doorAnchorPt.x}
-          anchorZ={doorAnchorPt.z}
-          side={outsideDoorSide}
-        />
       )}
     </group>
   );

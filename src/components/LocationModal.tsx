@@ -64,7 +64,7 @@ export const LocationModal: React.FC<LocationModalProps> = ({
       const geo = await lookupZipCode(clean);
 
       // 2. Fetch and cache hourly weather from Open-Meteo matching the simulated season/month
-      const weatherPkg = await getCachedHourlyWeather(geo.lat, geo.lon, simTime, true);
+      const weatherPkg = await getCachedHourlyWeather(geo.lat, geo.lon, simTime, false);
 
       const newLoc: OutdoorLocation = {
         zipCode: clean,

@@ -57,7 +57,7 @@ Each piece of equipment gets a status LED from `getEquipmentActivity`.
 - Crops with problems get an issue badge (red critical / amber warning) from `getCropIssues`. Their hover tooltip shows the full list.
 - Tent labels can carry live `stats` (temp / RH / VPD coloured by `getVpdZone` / CO2). The game header's Tent Stats button toggles them, remembered in `localStorage` key `sprout_spore_show_tent_stats`.
 
-**Player and camera:** the cultivator (`PlayerState`, in room feet) is moved by a 60 Hz interval in `GameWorld`. It handles camera-relative WASD via `cameraYawRef`, click-to-walk, tent collision and walk-through doorways.
+**Player and camera:** the cultivator (`PlayerState`, in room feet) handles camera-relative WASD via `cameraYawRef`, tent collision and walk-through doorways. Left click is for interaction and selection only (no click-to-walk).
 - **Exterior door:** a door linking an indoor room with a garden or greenhouse is that room's exterior door (`Doorway.isExterior`, drawn as the white outside door). Only rooms with no such link get a separate outside door (`OUTSIDE_DOOR_ID`). `resolveOutsideDestination` (`roomDoorways.ts`) sends it to the first garden (else greenhouse), and from there back to the indoor room last walked out of. The cultivator arrives at the destination's exterior door. With no garden, it opens Add Room on its own wall, so the new garden's door replaces it.
 
 The camera is `FollowCamera` (`FollowCamera.tsx`, tuning in `FOLLOW_CAM`), an over-the-shoulder rig. `CameraRig` hosts it, plus middle-drag / wheel moving of the selected object.
@@ -78,14 +78,14 @@ The camera is `FollowCamera` (`FollowCamera.tsx`, tuning in `FOLLOW_CAM`), an ov
 - **NPC movement** (`NpcAgent.tsx`): visual only, the saved position (and so which air they breathe into) never changes. A new task (`currentActionTargetId`) makes them walk (A* on a 0.5 ft grid round tents and floor items) to a spot beside the target (outside the tent wall nearest it, for crops in another tent) and play the job's clip for at least 4 s. With no task they do inspection rounds over the crops (equipment for equipment-only jobs), and residents or paused workers stay at their spot. A canvas-sprite bubble over the head says what they're doing. `npcFacingYaw` gives the starting heading. The player idles when `walkFrame` stops advancing, otherwise walks; holding Shift (`PlayerState.running`) jogs at a higher speed.
 - **Relaxed pose:** the pack's idle has fists and raised arms, so after `mixer.update` `applyRelax` opens the fingers toward bind pose and lowers the clavicles, upper arms and thighs, weighted by the idle/walk/jog clips' effective weights (`RELAX`).
 - **Gear:** hats and belts attach through `useBoneAnchor` (feet, character-aligned, following the bone). Held tools follow the right hand's position but stay upright.
-- **Fallback:** the procedural `Figure` shows while the GLBs load and if they fail to.
+- **Self-hosted & cached:** GLBs and textures live under `public/models/` and `public/textures/` (loaded via `BASE_URL`, never external URLs) and are cached locally by `public/sw.js` (`ss-assets-v1`). The old procedural `Figure` fallback has been removed; `QuaterniusCharacter` renders `null` while loading or on error.
 
 `PlantSprites.ts` 2D drawings remain only for `PlantVisualizerModal`.
 
 **Lighting and shadows** (`SceneFx.tsx`, wired in `SceneLighting`):
 - `SceneEnvironment` is image-based lighting from a procedural drei `<Environment>` (Lightformers, rendered locally, no HDRI download). It re-bakes only when the daylight level changes.
 - `KeyLight` (directional) and one `GrowLightSpot` per grow light (max 4) cast shadows. The Canvas uses `shadows="percentage"`: three r186 removed PCFSoftShadowMap.
-- `ShadowManager` renders shadow maps on demand (`autoUpdate = false`). Every 100 ms it flags meshes under an `isItem` or `castsShadow` (`CASTS_SHADOW_USER_DATA`) ancestor as casters, and re-renders the maps only when that set or the lights change. Wrap new non-item models in a `CASTS_SHADOW_USER_DATA` group if they should cast.
+- `ShadowManager` renders shadow maps on demand (`autoUpdate = false`). Every 100 ms it scans the scene to flag casters under an `isItem` or `castsShadow` (`CASTS_SHADOW_USER_DATA`) ancestor, and each frame it checks those cached casters' matrices so moving characters get smooth shadows while idle scenes stay free. Wrap new non-item models in a `CASTS_SHADOW_USER_DATA` group if they should cast.
 - `ContactShadowDecal` is one baked canvas texture on the floor (soft blobs under floor items and tents, wall-base darkening). It re-bakes when the layout changes.
 
 **Build mode** (`GameWorld.tsx`, key 6; Escape leaves it):

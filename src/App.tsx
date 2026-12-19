@@ -91,11 +91,12 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<'dashboard' | 'floorplan'>('dashboard');
   const [viewMode, setViewMode] = useState<'dashboard' | 'game'>(() => {
     if (typeof window !== 'undefined') {
-      return window.location.hash === '#game' || new URLSearchParams(window.location.search).get('view') === 'game' 
-        ? 'game' 
-        : 'dashboard';
+      const wantsDashboard =
+        window.location.hash === '#dashboard' ||
+        new URLSearchParams(window.location.search).get('view') === 'dashboard';
+      return wantsDashboard ? 'dashboard' : 'game';
     }
-    return 'dashboard';
+    return 'game';
   });
 
   // Ref to hold current state for interval tick without stale closures
@@ -348,8 +349,10 @@ export default function App() {
   // Dual-screen cross-window sync & Hash routing (#game vs dashboard)
   useEffect(() => {
     const handleHash = () => {
-      const isGame = window.location.hash === '#game' || new URLSearchParams(window.location.search).get('view') === 'game';
-      setViewMode(isGame ? 'game' : 'dashboard');
+      const wantsDashboard =
+        window.location.hash === '#dashboard' ||
+        new URLSearchParams(window.location.search).get('view') === 'dashboard';
+      setViewMode(wantsDashboard ? 'dashboard' : 'game');
     };
     window.addEventListener('hashchange', handleHash);
 
@@ -514,7 +517,7 @@ export default function App() {
 
   // Update current house outdoor location from World Map
   const handleUpdateOutdoorLocation = useCallback(async (newLocation: OutdoorLocation) => {
-    const pkg = await getCachedHourlyWeather(newLocation.lat, newLocation.lon, stateRef.current.simTime, true);
+    const pkg = await getCachedHourlyWeather(newLocation.lat, newLocation.lon, stateRef.current.simTime, false);
     weatherPackageRef.current = pkg;
 
     setState(prev => {
@@ -1605,7 +1608,7 @@ export default function App() {
               }
             }}
             onSwitchToDashboard={() => {
-              window.location.hash = '';
+              window.location.hash = '#dashboard';
               setViewMode('dashboard');
             }}
             onUpdateRoom={handleUpdateRoom}

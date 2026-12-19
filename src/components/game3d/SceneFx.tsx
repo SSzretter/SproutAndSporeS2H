@@ -81,6 +81,8 @@ export function ShadowManager() {
   const { gl, scene } = useThree();
   const lastCheck = useRef(0);
   const lastSignature = useRef(NaN);
+  const castersRef = useRef<THREE.Object3D[]>([]);
+  const lightsRef = useRef<THREE.Light[]>([]);
 
   useEffect(() => {
     // Shadow maps are rendered on demand (below), not every frame
@@ -91,33 +93,49 @@ export function ShadowManager() {
 
   useFrame(() => {
     const now = performance.now();
-    if (now - lastCheck.current < SHADOW_CHECK_MS) return;
-    lastCheck.current = now;
+    // Re-scan scene membership at 10 Hz (setting castShadow/receiveShadow flags)
+    if (now - lastCheck.current >= SHADOW_CHECK_MS) {
+      lastCheck.current = now;
+      const casters: THREE.Object3D[] = [];
+      const lights: THREE.Light[] = [];
 
-    // Items and the avatar cast; walls, tents, floors and labels don't (the room has no ceiling, so a
-    // wall or tent roof would shade everything inside it). Glows, rings and see-through parts never cast.
+      // Items and the avatar cast; walls, tents, floors and labels don't (the room has no ceiling, so a
+      // wall or tent roof would shade everything inside it). Glows, rings and see-through parts never cast.
+      scene.traverse(o => {
+        if ((o as THREE.Light).isLight && (o as THREE.Light).castShadow) {
+          lights.push(o as THREE.Light);
+          return;
+        }
+        const mesh = o as THREE.Mesh;
+        if (!mesh.isMesh) return;
+        const mats = materialsOf(mesh);
+        const lit = mats.every(m => !(m as THREE.MeshBasicMaterial).isMeshBasicMaterial);
+        const opaque = mats.every(m => !m.transparent || m.alphaTest > 0);
+        mesh.receiveShadow = lit;
+        mesh.castShadow = lit && opaque && mesh.visible && hasFlaggedAncestor(mesh);
+        if (mesh.castShadow) casters.push(mesh);
+      });
+      castersRef.current = casters;
+      lightsRef.current = lights;
+    }
+
+    // Cheap per-frame signature check on cached casters/lights so walking characters have smooth shadows
+    // without re-rendering shadow maps when the scene is static.
     let signature = 0;
-    let n = 0;
-    scene.traverse(o => {
-      if ((o as THREE.Light).isLight && (o as THREE.Light).castShadow) {
-        const e = o.matrixWorld.elements;
-        signature += (e[12] * 2.3 + e[13] * 4.1 + e[14] * 6.7) * (o.visible ? 1 : -1);
-        return;
-      }
-      const mesh = o as THREE.Mesh;
-      if (!mesh.isMesh) return;
-      const mats = materialsOf(mesh);
-      const lit = mats.every(m => !(m as THREE.MeshBasicMaterial).isMeshBasicMaterial);
-      const opaque = mats.every(m => !m.transparent || m.alphaTest > 0);
-      mesh.receiveShadow = lit;
-      mesh.castShadow = lit && opaque && mesh.visible && hasFlaggedAncestor(mesh);
-      if (!mesh.castShadow) return;
-      n++;
+    const lights = lightsRef.current;
+    for (let i = 0; i < lights.length; i++) {
+      const l = lights[i];
+      const e = l.matrixWorld.elements;
+      signature += (e[12] * 2.3 + e[13] * 4.1 + e[14] * 6.7) * (l.visible ? 1 : -1);
+    }
+    const casters = castersRef.current;
+    for (let i = 0; i < casters.length; i++) {
+      const mesh = casters[i] as THREE.Mesh;
       const e = mesh.matrixWorld.elements;
-      signature += (e[12] * 1.7 + e[13] * 3.1 + e[14] * 5.3 + e[0] * 7.1 + e[2] * 11.3 + e[5] * 13.7) * ((n % 7) + 1);
+      signature += (e[12] * 1.7 + e[13] * 3.1 + e[14] * 5.3 + e[0] * 7.1 + e[2] * 11.3 + e[5] * 13.7) * ((i % 7) + 1);
       if ((mesh as THREE.InstancedMesh).isInstancedMesh) signature += (mesh as THREE.InstancedMesh).count * 0.37;
-    });
-    signature += n * 1000;
+    }
+    signature += casters.length * 1000;
     if (signature !== lastSignature.current) {
       lastSignature.current = signature;
       gl.shadowMap.needsUpdate = true;

@@ -478,7 +478,41 @@ export interface PetItem {
   notes?: string;
 }
 
-export type Item = PlantItem | MushroomItem | EquipmentItem | PersonItem | PetItem;
+export type PropType =
+  | 'tree'
+  | 'shrub'
+  | 'boulder'
+  | 'stump'
+  | 'planter_box'
+  | 'sprinkler'
+  | 'hose_reel'
+  | 'watering_can'
+  | 'fence_post'
+  | 'fence_segment'
+  | 'lamp_post'
+  | 'wall_sconce'
+  | 'floodlight';
+
+export type OutdoorLightMode = 'auto' | 'on' | 'off';
+
+export interface PropItem {
+  id: string;
+  name: string;
+  category: 'prop';
+  propType: PropType;
+  dimensions: Dimensions;
+  position?: Position3D; // Coordinates (x, y, z) in feet (may sit outside room bounds for yard props)
+  rotationDeg?: number; // Y-axis rotation in degrees
+  scale?: number; // Uniform visual scale multiplier (default 1)
+  color?: string; // Optional tint/wood/housing color override
+  seed?: number; // Deterministic seed for procedural variations (e.g. trees)
+  lightMode?: OutdoorLightMode; // Dusk-to-dawn automation or manual override for light fixtures
+  lightColor?: string; // Emitted light hex color override
+  lightIntensity?: number; // Brightness multiplier (0.1 to 2.0, default 1.0)
+  notes?: string;
+}
+
+export type Item = PlantItem | MushroomItem | EquipmentItem | PersonItem | PetItem | PropItem;
 
 export type TentBrand = 'AC Infinity' | 'Spider Farmer' | 'Gorilla Grow' | 'Custom';
 
@@ -578,6 +612,7 @@ export interface Room {
   controllerPriority?: ControllerPriority;
   activeInterlocks?: string[];
   energy?: RoomEnergyMeter; // Electricity used by the room's equipment (tents included); utils/energy.ts
+  outdoorPropsInitialized?: boolean; // True once default fences/trees/props have been seeded as editable items
 }
 
 export type EnergyCategory = 'lighting' | 'climate' | 'humidity' | 'airflow' | 'water' | 'heat_mats' | 'other';

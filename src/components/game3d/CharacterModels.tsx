@@ -9,8 +9,6 @@ import { CharacterClip, QuaterniusCharacter, lookForId } from './QuaterniusChara
 export interface PlayerState {
   x: number;
   y: number;
-  targetX: number;
-  targetY: number;
   facing: number; // yaw in radians (0 = facing +Z / toward the front wall)
   isMoving: boolean;
   running?: boolean; // Shift held: jog instead of walk
@@ -20,18 +18,6 @@ export interface PlayerState {
 
 type HatStyle = 'straw' | 'hardhat' | 'cap' | 'cylinder';
 type HeldToolKind = 'watering_can' | 'mister' | 'shears' | 'wrench' | 'mug';
-
-export interface FigureProps {
-  heightFt: number;
-  shirt: string;
-  pants?: string;
-  hat?: string;
-  hatStyle?: HatStyle;
-  hasToolbelt?: boolean;
-  hasSatchel?: boolean;
-  heldTool?: HeldToolKind;
-  isWorking?: boolean;
-}
 
 /** Hat centred on the head (origin = head centre), sized by head radius in feet. */
 function HatModel({ hat, hatStyle, headR }: { hat: string; hatStyle: HatStyle; headR: number }) {
@@ -184,127 +170,6 @@ function WaistGearModel({ hasToolbelt, hasSatchel, heightFt }: { hasToolbelt?: b
   );
 }
 
-/**
- * Simple procedural humanoid. Shown while the rigged character models load, and if they fail to.
- */
-export function Figure({
-  heightFt,
-  shirt,
-  pants = '#1e293b',
-  hat,
-  hatStyle = 'cap',
-  hasToolbelt,
-  hasSatchel,
-  heldTool,
-  isWorking
-}: FigureProps) {
-  const legH = heightFt * 0.45;
-  const torsoH = heightFt * 0.33;
-  const headR = heightFt * 0.075;
-  const armL = heightFt * 0.32;
-  const armR = heightFt * 0.03;
-
-  const rightArmRef = useRef<THREE.Group>(null);
-  const leftArmRef = useRef<THREE.Group>(null);
-  const headRef = useRef<THREE.Group>(null);
-
-  useFrame(({ clock }) => {
-    const t = clock.getElapsedTime();
-    if (isWorking && rightArmRef.current) {
-      // Tending / working action motion
-      rightArmRef.current.rotation.x = -Math.PI / 3 + Math.sin(t * 3.5) * 0.25;
-      rightArmRef.current.rotation.z = -0.15 + Math.cos(t * 3.5) * 0.1;
-    } else if (rightArmRef.current) {
-      // Gentle idle sway
-      rightArmRef.current.rotation.x = Math.sin(t * 1.5) * 0.05;
-      rightArmRef.current.rotation.z = -0.08;
-    }
-
-    if (leftArmRef.current) {
-      leftArmRef.current.rotation.x = -Math.sin(t * 1.5) * 0.05;
-      leftArmRef.current.rotation.z = 0.08;
-    }
-
-    if (headRef.current) {
-      // Subtle natural glance
-      headRef.current.rotation.y = Math.sin(t * 0.6) * 0.15;
-    }
-  });
-
-  return (
-    <group>
-      {/* Legs (trouser cuffs) */}
-      {[-1, 1].map(side => (
-        <mesh key={side} position={[side * heightFt * 0.045, legH / 2, 0]}>
-          <capsuleGeometry args={[heightFt * 0.035, legH - heightFt * 0.07, 4, 8]} />
-          <meshStandardMaterial color={pants} roughness={0.7} />
-        </mesh>
-      ))}
-
-      {/* Torso / Shirt */}
-      <mesh position={[0, legH + torsoH / 2, 0]}>
-        <capsuleGeometry args={[heightFt * 0.09, torsoH - heightFt * 0.12, 4, 10]} />
-        <meshStandardMaterial color={shirt} roughness={0.6} />
-      </mesh>
-
-      <group position={[0, legH + torsoH * 0.15, 0]}>
-        <WaistGearModel hasToolbelt={hasToolbelt} hasSatchel={hasSatchel} heightFt={heightFt} />
-      </group>
-
-      {/* Head Group */}
-      <group ref={headRef} position={[0, legH + torsoH + headR * 1.1, 0]}>
-        {/* Face / Head */}
-        <mesh>
-          <sphereGeometry args={[headR, 14, 10]} />
-          <meshStandardMaterial color="#f2c7a0" roughness={0.5} />
-        </mesh>
-
-        {/* Eyes (stylized dots) */}
-        <mesh position={[-headR * 0.35, headR * 0.1, headR * 0.88]}>
-          <sphereGeometry args={[headR * 0.1, 8, 8]} />
-          <meshStandardMaterial color="#1e293b" />
-        </mesh>
-        <mesh position={[headR * 0.35, headR * 0.1, headR * 0.88]}>
-          <sphereGeometry args={[headR * 0.1, 8, 8]} />
-          <meshStandardMaterial color="#1e293b" />
-        </mesh>
-
-        {hat && <HatModel hat={hat} hatStyle={hatStyle} headR={headR} />}
-      </group>
-
-      {/* Left Arm */}
-      <group ref={leftArmRef} position={[-heightFt * 0.11, legH + torsoH * 0.85, 0]}>
-        <mesh position={[0, -armL * 0.45, 0]}>
-          <capsuleGeometry args={[armR, armL * 0.7, 4, 8]} />
-          <meshStandardMaterial color={shirt} />
-        </mesh>
-        <mesh position={[0, -armL * 0.9, 0]}>
-          <sphereGeometry args={[armR * 1.1, 8, 8]} />
-          <meshStandardMaterial color="#f2c7a0" />
-        </mesh>
-      </group>
-
-      {/* Right Arm (holds tools!) */}
-      <group ref={rightArmRef} position={[heightFt * 0.11, legH + torsoH * 0.85, 0]}>
-        <mesh position={[0, -armL * 0.45, 0]}>
-          <capsuleGeometry args={[armR, armL * 0.7, 4, 8]} />
-          <meshStandardMaterial color={shirt} />
-        </mesh>
-        <mesh position={[0, -armL * 0.9, 0]}>
-          <sphereGeometry args={[armR * 1.1, 8, 8]} />
-          <meshStandardMaterial color="#f2c7a0" />
-        </mesh>
-
-        {heldTool && (
-          <group position={[0, -armL * 0.9, 0]}>
-            <HeldToolModel heldTool={heldTool} heightFt={heightFt} />
-          </group>
-        )}
-      </group>
-    </group>
-  );
-}
-
 /** Animation for what an NPC is doing, from its current action text and role. */
 function clipForNpc(action: string, role: PersonRole, id: string): CharacterClip {
   if (action.includes('water') || action.includes('mist')) return 'Farm_Watering';
@@ -338,7 +203,6 @@ export function NpcCharacterModel({ person, getClip }: { person: PersonItem; get
     'cap';
 
   const action = (person.currentAction || '').toLowerCase();
-  const isWorking = action.includes('water') || action.includes('mist') || action.includes('refill') || action.includes('harvest') || action.includes('feed');
 
   // Determine which tool to display in hand based on action and role
   const heldTool: HeldToolKind =
@@ -358,24 +222,10 @@ export function NpcCharacterModel({ person, getClip }: { person: PersonItem; get
   }), [person.id, shirtColor, pants, role, person.hairColor]);
 
   const clip = clipForNpc(action, role, person.id);
-  const fallback = (
-    <Figure
-      heightFt={heightFt}
-      shirt={shirtColor}
-      pants={pants}
-      hat={hatColor}
-      hatStyle={hatStyle}
-      hasToolbelt={role === 'technician' || role === 'caretaker'}
-      hasSatchel={role === 'harvester' || role === 'grower'}
-      heldTool={heldTool}
-      isWorking={isWorking}
-    />
-  );
 
   return (
     <group>
       <QuaterniusCharacter
-        fallback={fallback}
         heightFt={heightFt}
         look={look}
         clip={clip}
@@ -438,17 +288,18 @@ export function PlayerAvatar({ playerRef, moveStepRef }: { playerRef: React.Muta
   const lastStep = useRef({ frame: 0, at: 0 });
 
   // Runs before the camera's frame callback (priority -1), so the camera follows this frame's position.
-  useFrame(() => {
+  useFrame((_, dt) => {
     moveStepRef?.current?.();
     const p = playerRef.current;
     if (p.walkFrame !== lastStep.current.frame) lastStep.current = { frame: p.walkFrame, at: performance.now() };
     if (!groupRef.current) return;
     groupRef.current.position.set(p.x, 0, p.y);
-    // Turn smoothly toward the walking direction
+    // Turn smoothly toward the walking direction (frame-rate independent)
     const current = groupRef.current.rotation.y;
     let diff = p.facing - current;
     diff = Math.atan2(Math.sin(diff), Math.cos(diff));
-    groupRef.current.rotation.y = current + diff * 0.25;
+    const turn = 1 - Math.exp(-16 * Math.min(dt, 0.1));
+    groupRef.current.rotation.y = current + diff * turn;
   }, -1);
 
   const getClip = useMemo(() => () => {
@@ -462,7 +313,6 @@ export function PlayerAvatar({ playerRef, moveStepRef }: { playerRef: React.Muta
   return (
     <group ref={groupRef}>
       <QuaterniusCharacter
-        fallback={<Figure heightFt={PLAYER_HEIGHT_FT} shirt="#059669" hat="#166534" hatStyle="cap" />}
         heightFt={PLAYER_HEIGHT_FT}
         look={PLAYER_LOOK}
         getClip={getClip}

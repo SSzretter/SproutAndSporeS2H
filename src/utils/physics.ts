@@ -335,7 +335,7 @@ function exhaustFanDemand(
  * Implements intelligent dynamic triggers for exhaust fans (temperature, humidity, CO2 FAE, low RH protection).
  */
 export interface ArbitratedEquipmentResult {
-  arbitratedItems: (PlantItem | MushroomItem | EquipmentItem | PersonItem | PetItem)[];
+  arbitratedItems: Item[];
   effectiveFanSpeed: number;
   activeInterlocks: string[];
   activeHumidifierTarget: number | null;
@@ -350,7 +350,7 @@ export interface ArbitratedEquipmentResult {
 }
 
 export function arbitrateEnclosureEquipment(params: {
-  items: (PlantItem | MushroomItem | EquipmentItem | PersonItem | PetItem)[];
+  items: Item[];
   climate: { tempF: number; rh: number; co2Ppm: number; lightPPFD?: number };
   ambientLungRoom: { tempF: number; rh: number; co2Ppm: number };
   priority: ControllerPriority;

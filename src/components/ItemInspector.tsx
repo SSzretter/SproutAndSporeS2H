@@ -145,9 +145,16 @@ export const ItemInspector: React.FC<ItemInspectorProps> = ({
     if (!currentItem || Object.values(patch).some(v => v === undefined || isNaN(v))) return;
     const currentPos = currentItem.position || { x: 1.0, y: 1.0, z: 0 };
     const containerDims = currentTent ? currentTent.dimensions : room.dimensions;
+    const nextPos = currentItem.category === 'prop'
+      ? {
+          x: Math.round(Math.max(-65, Math.min(containerDims.length + 65, patch.x ?? currentPos.x)) * 100) / 100,
+          y: Math.round(Math.max(-65, Math.min(containerDims.width + 65, patch.y ?? currentPos.y)) * 100) / 100,
+          z: Math.round(Math.max(0, Math.min(30, patch.z ?? currentPos.z)) * 100) / 100,
+        }
+      : clampItemPosition({ ...currentPos, ...patch }, currentItem.dimensions, containerDims);
     onUpdateItem({
       ...currentItem,
-      position: clampItemPosition({ ...currentPos, ...patch }, currentItem.dimensions, containerDims)
+      position: nextPos
     }, selectedParentTentId);
   };
 

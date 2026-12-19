@@ -1,4 +1,36 @@
 import { lookupZipCode } from './weatherService';
+import { readLocalCache, writeLocalCache } from './localCache';
+
+const SEARCH_CACHE_PREFIX = 'ss_geo_search_v1_';
+const REVERSE_CACHE_PREFIX = 'ss_geo_rev_v1_';
+const CHECK_CACHE_PREFIX = 'ss_geo_checked_v1_';
+const GEO_REVALIDATE_MS = 7 * 24 * 60 * 60 * 1000;
+const GEO_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
+const MAX_SEARCH_CACHE = 40;
+const MAX_REVERSE_CACHE = 60;
+const MAX_CHECK_CACHE = 80;
+// Track attempts in this session so failures retry at most once per session
+const sessionAttempted = new Set<string>();
+
+interface GeoCheckRecord {
+  ts: number;
+  failed: boolean;
+}
+
+function shouldRevalidate(attemptKey: string, dataTs: number): boolean {
+  const now = Date.now();
+  if (now - dataTs < GEO_REVALIDATE_MS) return false;
+  if (sessionAttempted.has(attemptKey)) return false;
+  const checked = readLocalCache<GeoCheckRecord>(CHECK_CACHE_PREFIX, attemptKey);
+  if (checked && !checked.data.failed && now - checked.data.ts < GEO_CHECK_INTERVAL_MS) {
+    return false;
+  }
+  return true;
+}
+
+function recordCheckResult(attemptKey: string, failed: boolean): void {
+  writeLocalCache<GeoCheckRecord>(CHECK_CACHE_PREFIX, attemptKey, { ts: Date.now(), failed }, MAX_CHECK_CACHE);
+}
 
 export interface GeocodedPlace {
   displayName: string;
@@ -96,18 +128,45 @@ export async function searchWorldPlaces(query: string): Promise<GeocodedPlace[]>
     }
   }
 
-  try {
-    const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=6&accept-language=en&q=${encodeURIComponent(trimmed)}`;
-    const res = await fetch(url);
-    if (res.ok) {
-      const json = await res.json();
-      if (Array.isArray(json) && json.length > 0) {
-        return json.map(item => extractNominatimPlace(item));
+  const searchKey = trimmed.toLowerCase();
+  const attemptKey = `s:${searchKey}`;
+  const cachedSearch = readLocalCache<GeocodedPlace[]>(SEARCH_CACHE_PREFIX, searchKey);
+
+  const fetchAndCacheSearch = async (): Promise<GeocodedPlace[] | null> => {
+    try {
+      const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=6&accept-language=en&q=${encodeURIComponent(trimmed)}`;
+      const res = await fetch(url);
+      if (res.ok) {
+        const json = await res.json();
+        if (Array.isArray(json) && json.length > 0) {
+          const results = json.map(item => extractNominatimPlace(item));
+          writeLocalCache(SEARCH_CACHE_PREFIX, searchKey, results, MAX_SEARCH_CACHE);
+          recordCheckResult(attemptKey, false);
+          return results;
+        }
+        recordCheckResult(attemptKey, false);
+        return null;
       }
+      recordCheckResult(attemptKey, true);
+    } catch (err) {
+      recordCheckResult(attemptKey, true);
+      console.warn('Nominatim search failed, keeping cached/preset results:', err);
     }
-  } catch (err) {
-    console.warn('Nominatim search failed, falling back to preset match:', err);
+    return null;
+  };
+
+  // Never expire: return cached names immediately, checking at most once per 24h (or once per session after failure)
+  if (cachedSearch && cachedSearch.data.length > 0) {
+    if (shouldRevalidate(attemptKey, cachedSearch.ts)) {
+      sessionAttempted.add(attemptKey);
+      void fetchAndCacheSearch();
+    }
+    return cachedSearch.data;
   }
+
+  sessionAttempted.add(attemptKey);
+  const fresh = await fetchAndCacheSearch();
+  if (fresh) return fresh;
 
   // Local fallback search across presets
   const lower = trimmed.toLowerCase();
@@ -120,18 +179,45 @@ export async function reverseGeocodePoint(lat: number, lon: number): Promise<Geo
   const clampedLat = Math.max(-85, Math.min(85, lat));
   const wrappedLon = ((((lon + 180) % 360) + 360) % 360) - 180;
 
-  try {
-    const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&addressdetails=1&zoom=18&accept-language=en&lat=${clampedLat.toFixed(6)}&lon=${wrappedLon.toFixed(6)}`;
-    const res = await fetch(url);
-    if (res.ok) {
-      const json = await res.json();
-      if (json && !json.error && json.address) {
-        return extractNominatimPlace(json, clampedLat, wrappedLon, true);
+  const revKey = `${clampedLat.toFixed(4)}:${wrappedLon.toFixed(4)}`;
+  const attemptKey = `r:${revKey}`;
+  const cachedRev = readLocalCache<GeocodedPlace>(REVERSE_CACHE_PREFIX, revKey);
+
+  const fetchAndCacheReverse = async (): Promise<GeocodedPlace | null> => {
+    try {
+      const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&addressdetails=1&zoom=18&accept-language=en&lat=${clampedLat.toFixed(6)}&lon=${wrappedLon.toFixed(6)}`;
+      const res = await fetch(url);
+      if (res.ok) {
+        const json = await res.json();
+        if (json && !json.error && json.address) {
+          const place = extractNominatimPlace(json, clampedLat, wrappedLon, true);
+          writeLocalCache(REVERSE_CACHE_PREFIX, revKey, place, MAX_REVERSE_CACHE);
+          recordCheckResult(attemptKey, false);
+          return place;
+        }
+        recordCheckResult(attemptKey, false);
+        return null;
       }
+      recordCheckResult(attemptKey, true);
+    } catch (err) {
+      recordCheckResult(attemptKey, true);
+      console.warn('Nominatim reverse geocode failed, keeping cached/synthesized plot label:', err);
     }
-  } catch (err) {
-    console.warn('Nominatim reverse geocode failed, synthesizing plot label:', err);
+    return null;
+  };
+
+  // Never expire: return cached place name immediately, checking at most once per 24h (or once per session after failure)
+  if (cachedRev) {
+    if (shouldRevalidate(attemptKey, cachedRev.ts)) {
+      sessionAttempted.add(attemptKey);
+      void fetchAndCacheReverse();
+    }
+    return { ...cachedRev.data, lat: clampedLat, lon: wrappedLon };
   }
+
+  sessionAttempted.add(attemptKey);
+  const fresh = await fetchAndCacheReverse();
+  if (fresh) return fresh;
 
   const ns = clampedLat >= 0 ? 'N' : 'S';
   const ew = wrappedLon >= 0 ? 'E' : 'W';
