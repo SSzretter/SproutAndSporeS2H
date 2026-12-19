@@ -9,7 +9,8 @@ import {
   OutdoorLocation,
   OutsideConditions,
   Room,
-  SimulationState
+  SimulationState,
+  Staircase
 } from '../types/sim';
 import { calculateVPD } from './physics';
 import { createHvacRegister } from './roomThermal';
@@ -346,10 +347,114 @@ export function createFloorLevelRoom(params: {
     interiorWalls: [],
     stairs: [],
     tents: [],
-    items: []
+    items: [],
+    // Yard fences, trees and props belong to the ground floor; seeded here they'd hang in mid-air
+    outdoorPropsInitialized: targetLevel !== 0 ? true : undefined
   };
   newRoom.items = [createHvacRegister(newRoom, isCold ? 'heat' : 'cool', targetTemp)];
   return newRoom;
+}
+
+/** How close (ft) a return stair must be to count as the other end of the same staircase. */
+const STAIR_PAIR_FT = 5;
+
+const isIndoorRoom = (r: Room) => r.environmentType !== 'outdoor_garden' && r.environmentType !== 'greenhouse';
+
+/** The staircase in `dest` that leads back to `room`, nearest to (x, y). */
+function findReturnStair(dest: Room, room: Room, stair: Staircase): Staircase | undefined {
+  const dist = (s: Staircase) => Math.hypot(s.x - stair.x, s.y - stair.y);
+  return (dest.stairs || [])
+    .filter(s => s.direction !== stair.direction && s.targetRoomId === room.id)
+    .sort((a, b) => dist(a) - dist(b))[0];
+}
+
+export interface StairConnection {
+  dest: Room; // The floor the stairs lead to (before `apply`)
+  created: boolean; // True when that floor had to be built
+  landing: { x: number; y: number }; // Where the stairs arrive on `dest`
+  /** Adds the new floor and return stair, and links both ends. Pure, so it's safe in a state updater. */
+  apply: (rooms: Room[]) => Room[];
+}
+
+/**
+ * Works out where a staircase in `room` leads, building the floor if the structure doesn't have it yet:
+ * one open floor with the same footprint as `room` and nothing inside but its outside walls.
+ * An existing floor counts only if stairs already join it to `room` or its footprint matches, so a
+ * separate building on the same level (a detached garage) is never mistaken for the next floor.
+ * `newStair`: the staircase was just placed, so it needs its own return stair at the same spot.
+ */
+export function connectStairs(params: {
+  rooms: Room[];
+  room: Room;
+  stair: Staircase;
+  newStair?: boolean;
+  shell?: HouseShellSpec;
+  outside: OutsideConditions;
+  outdoorCo2Ppm?: number;
+}): StairConnection {
+  const { rooms, room, stair, newStair, shell, outside, outdoorCo2Ppm } = params;
+  const targetLevel = getRoomFloorLevel(room) + (stair.direction === 'up' ? 1 : -1);
+  const others = rooms.filter(r => r.id !== room.id && isIndoorRoom(r));
+  const onLevel = others.filter(r => getRoomFloorLevel(r) === targetLevel);
+  const siblingTargets = (room.stairs || []).filter(s => s.direction === stair.direction).map(s => s.targetRoomId);
+  const existing =
+    others.find(r => r.id === stair.targetRoomId) ||
+    onLevel.find(r => siblingTargets.includes(r.id)) ||
+    onLevel.find(r => (r.stairs || []).some(s => s.targetRoomId === room.id)) ||
+    onLevel.find(r =>
+      Math.abs(r.dimensions.length - room.dimensions.length) < 0.5 &&
+      Math.abs(r.dimensions.width - room.dimensions.width) < 0.5
+    );
+  const dest = existing ?? createFloorLevelRoom({ shell, referenceRoom: room, targetLevel, outside, outdoorCo2Ppm });
+
+  const margin = 3.8;
+  const spot = {
+    x: Math.max(margin, Math.min(dest.dimensions.length - margin, stair.x)),
+    y: Math.max(margin, Math.min(dest.dimensions.width - margin, stair.y))
+  };
+  let paired = findReturnStair(dest, room, stair);
+  if (paired && newStair && Math.hypot(paired.x - spot.x, paired.y - spot.y) > STAIR_PAIR_FT) paired = undefined;
+
+  const returnDir: 'up' | 'down' = stair.direction === 'up' ? 'down' : 'up';
+  const returnStair: Staircase | null = paired ? null : {
+    id: `stair-${Date.now()}-${Math.random().toString(36).slice(2, 5)}-ret`,
+    ...spot,
+    direction: returnDir,
+    orientation: stair.orientation,
+    targetRoomId: room.id,
+    label: `${returnDir === 'up' ? '⬆️' : '⬇️'} ${room.name}`
+  };
+
+  return {
+    dest,
+    created: !existing,
+    landing: paired ? { x: paired.x, y: paired.y } : spot,
+    apply: current => {
+      const base = current.some(r => r.id === dest.id) ? current : [...current, dest];
+      return base.map(r => {
+        if (r.id === room.id) {
+          return { ...r, stairs: (r.stairs || []).map(s => (s.id === stair.id ? { ...s, targetRoomId: dest.id } : s)) };
+        }
+        if (r.id === dest.id && returnStair && !(r.stairs || []).some(s => s.id === returnStair.id)) {
+          return { ...r, stairs: [...(r.stairs || []), returnStair] };
+        }
+        return r;
+      });
+    }
+  };
+}
+
+/** Removes a staircase and its other end on the floor it leads to. The floor itself stays. */
+export function removeStairs(rooms: Room[], roomId: string, stair: Staircase): Room[] {
+  const room = rooms.find(r => r.id === roomId);
+  const dest = rooms.find(r => r.id === stair.targetRoomId);
+  const twin = room && dest ? findReturnStair(dest, room, stair) : undefined;
+  const twinId = twin && Math.hypot(twin.x - stair.x, twin.y - stair.y) <= STAIR_PAIR_FT ? twin.id : undefined;
+  return rooms.map(r =>
+    r.id === roomId ? { ...r, stairs: (r.stairs || []).filter(s => s.id !== stair.id) }
+      : twinId && r.id === dest?.id ? { ...r, stairs: (r.stairs || []).filter(s => s.id !== twinId) }
+      : r
+  );
 }
 
 export function generateHouseForLocation(params: {

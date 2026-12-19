@@ -90,7 +90,7 @@ The camera is `FollowCamera` (`FollowCamera.tsx`, tuning in `FOLLOW_CAM`), an ov
 
 **Build mode** (`GameWorld.tsx`, key 6; Escape leaves it):
 - Doors need a wall: a click within `DOOR_WALL_SNAP_FT` of a room or greenhouse perimeter wall, or on an interior wall. Outdoor gardens take none.
-- Stairs only go in indoor rooms. A stair travels to its `targetRoomId` first, else any indoor room on the next level, else it creates that level with `createFloorLevelRoom`, which copies the nearest existing indoor floor's size (one open floor; walls divide it).
+- Stairs only go in indoor rooms. Placing one builds the floor it leads to (`connectStairs` in `houseGenerator.ts`): one open floor with the same footprint as the room the stairs are in, outside walls only, plus a linked return stair at the same spot. It reuses a floor already joined by stairs or with a matching footprint, never another building on that level. Stairs with no floor yet (older saves, dashboard) build it on first use. Removing stairs removes both ends and keeps the floor. Floors off the ground skip yard prop seeding.
 - The house exterior (`HouseShellExterior`) is only a perimeter foundation band and a fading roof around the room's own walls: no separate siding and no slab over the floor.
 - Held movement keys live in `keysPressedRef` (the key effect re-runs every sim tick). The step function (`moveStepRef`) runs from `PlayerAvatar`'s frame callback, once per rendered frame, scaled by real elapsed time: walk ~4.3 ft/s, Shift run ~13 ft/s.
 

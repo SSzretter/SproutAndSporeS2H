@@ -53,6 +53,8 @@ import {
   getFloorLevelLabel,
   createOutdoorYardForProperty,
   createFloorLevelRoom,
+  connectStairs,
+  removeStairs,
   generateHouseShell
 } from '../../utils/houseGenerator';
 import { itemWorldPosition, tentWorldOrigin, Vec3 } from '../game3d/coords';
@@ -824,8 +826,9 @@ export const GameWorld: React.FC<GameWorldProps> = ({
       return;
     }
 
-    // Check nearby staircase
-    const nearbyStair = (currentRoom.stairs || []).find(s => Math.hypot(p.x - s.x, p.y - s.y) < 5.0);
+    // Check nearby staircase (the nearest, when several are in reach)
+    const stairDist = (s: Staircase) => Math.hypot(p.x - s.x, p.y - s.y);
+    const nearbyStair = (currentRoom.stairs || []).filter(s => stairDist(s) < 5.0).sort((a, b) => stairDist(a) - stairDist(b))[0];
     if (nearbyStair) {
       handleTravelStairs(nearbyStair);
       return;
@@ -1415,8 +1418,8 @@ export const GameWorld: React.FC<GameWorldProps> = ({
   })();
 
   /**
-   * Travels up or down a staircase. If no room exists yet on the destination floor level,
-   * generates a matching floor level (Basement -1F or Upper Floor +1F/+2F) with a paired return stair.
+   * Travels up or down a staircase. Placing stairs already builds the floor they lead to; stairs without
+   * one (older saves, or placed from the dashboard) build it on first use.
    */
   const handleTravelStairs = (stair: Staircase) => {
     if (!roomTakesStairs) {
@@ -1424,83 +1427,47 @@ export const GameWorld: React.FC<GameWorldProps> = ({
       addFloatingText('🪜 These stairs lead nowhere: stairs belong inside a room', stair.x, stair.y, '#fbbf24');
       return;
     }
-    const currentLevel = getRoomFloorLevel(currentRoom);
-    const targetLevel = currentLevel + (stair.direction === 'up' ? 1 : -1);
-    const returnDir: 'up' | 'down' = stair.direction === 'up' ? 'down' : 'up';
     soundEffects.playDoor();
+    const link = connectStairs({
+      rooms: allRooms,
+      room: currentRoom,
+      stair,
+      shell: activeProperty?.shell,
+      outside: state.outside,
+      outdoorCo2Ppm: state.outside.co2Ppm
+    });
+    const { dest, landing } = link;
 
-    // The room this stair is linked to wins; else any indoor room on the floor it leads to
-    const isIndoor = (r: Room) => r.environmentType !== 'outdoor_garden' && r.environmentType !== 'greenhouse';
-    const linked = stair.targetRoomId ? allRooms.find(r => r.id === stair.targetRoomId && r.id !== currentRoom.id && isIndoor(r)) : undefined;
-    const existingDest = linked ?? allRooms.find(
-      r => r.id !== currentRoom.id && isIndoor(r) && getRoomFloorLevel(r) === targetLevel
-    );
-
-    let spawnX = Math.max(2, Math.min(currentRoom.dimensions.length - 2, stair.x));
-    let spawnY = Math.max(2, Math.min(currentRoom.dimensions.width - 2, stair.y));
-
-    if (existingDest) {
-      const paired = (existingDest.stairs || []).find(s => s.targetRoomId === currentRoom.id)
-        || (existingDest.stairs || []).find(s => s.direction === returnDir);
-      const landedX = paired ? paired.x : Math.min(existingDest.dimensions.length - 3.5, Math.max(3.5, stair.x));
-      const landedY = paired ? paired.y : Math.min(existingDest.dimensions.width - 3.5, Math.max(3.5, stair.y));
-      spawnX = Math.max(1.5, Math.min(existingDest.dimensions.length - 1.5, landedX + 3.2));
-      spawnY = landedY;
-
-      onUpdateState(prev => {
-        const rooms = prev.rooms && prev.rooms.length > 0 ? prev.rooms : [prev.room];
-        const nextRooms = rooms.map(rm => {
-          if (rm.id === currentRoom.id && stair.targetRoomId !== existingDest.id) {
-            return { ...rm, stairs: (rm.stairs || []).map(s => (s.id === stair.id ? { ...s, targetRoomId: existingDest.id } : s)) };
+    onUpdateState(prev => {
+      const nextRooms = link.apply(prev.rooms && prev.rooms.length > 0 ? prev.rooms : [prev.room]);
+      const nextActive = nextRooms.find(r => r.id === dest.id) || dest;
+      return {
+        ...prev,
+        rooms: nextRooms,
+        activeRoomId: nextActive.id,
+        room: nextActive,
+        journal: [
+          ...prev.journal,
+          {
+            id: `j-${Date.now()}`,
+            time: prev.simTime,
+            type: link.created ? 'success' : 'action',
+            category: 'general',
+            title: link.created ? `Added ${dest.name}` : `Took Stairs ${stair.direction === 'up' ? 'Up' : 'Down'}`,
+            message: link.created
+              ? `Built ${dest.name} (${dest.dimensions.length}′ × ${dest.dimensions.width}′) connected by stairs.`
+              : `Moved from ${currentRoom.name} to ${nextActive.name}.`
           }
-          if (rm.id === existingDest.id && !paired) {
-            const retStair: Staircase = {
-              id: `stair-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-              x: landedX,
-              y: landedY,
-              direction: returnDir,
-              orientation: stair.orientation,
-              targetRoomId: currentRoom.id,
-              label: `${returnDir === 'up' ? '⬆️' : '⬇️'} ${currentRoom.name}`
-            };
-            return { ...rm, stairs: [...(rm.stairs || []), retStair] };
-          }
-          return rm;
-        });
-        const nextActive = nextRooms.find(r => r.id === existingDest.id) || existingDest;
-        return {
-          ...prev,
-          rooms: nextRooms,
-          activeRoomId: nextActive.id,
-          room: nextActive,
-          journal: [
-            ...prev.journal,
-            {
-              id: `j-${Date.now()}`,
-              time: prev.simTime,
-              type: 'action',
-              category: 'general',
-              title: `Took Stairs ${stair.direction === 'up' ? 'Up' : 'Down'}`,
-              message: `Moved from ${currentRoom.name} to ${nextActive.name}.`
-            }
-          ]
-        };
-      });
+        ]
+      };
+    });
 
-      playerRef.current.x = spawnX;
-      playerRef.current.y = spawnY;
-      playerRoomIdRef.current = existingDest.id;
-      lastDoorTravelTimeRef.current = Date.now();
-      return;
-    }
-
-    // Single open world: stairs no longer generate whole new rooms/worlds.
-    addFloatingText(
-      `🪜 Stairs ${stair.direction === 'up' ? 'Up' : 'Down'} — build walls to enclose rooms in this world`,
-      stair.x,
-      stair.y,
-      '#bae6fd'
-    );
+    // Step off beside the stairs, on whichever side has room
+    const side = landing.x + 3.2 <= dest.dimensions.length - 1.5 ? 3.2 : -3.2;
+    playerRef.current.x = Math.max(1.5, Math.min(dest.dimensions.length - 1.5, landing.x + side));
+    playerRef.current.y = landing.y;
+    playerRoomIdRef.current = dest.id;
+    lastDoorTravelTimeRef.current = Date.now();
   };
 
   /** Quick button to create and switch to Basement (-1) or Upper Level (+1, +2) from 3D mode. */
@@ -1708,11 +1675,7 @@ export const GameWorld: React.FC<GameWorldProps> = ({
       soundEffects.playClick();
       onUpdateState(prev => {
         const rooms = prev.rooms && prev.rooms.length > 0 ? prev.rooms : [prev.room];
-        const nextRooms = rooms.map(rm =>
-          rm.id !== currentRoom.id
-            ? rm
-            : { ...rm, stairs: (rm.stairs || []).filter(s => s.id !== stair.id) }
-        );
+        const nextRooms = removeStairs(rooms, currentRoom.id, stair);
         const nextActive = nextRooms.find(r => r.id === currentRoom.id) || currentRoom;
         return { ...prev, rooms: nextRooms, room: nextActive };
       });
@@ -1832,15 +1795,42 @@ export const GameWorld: React.FC<GameWorldProps> = ({
           orientation: stairOrientation
         };
         soundEffects.playClick();
+        // The floor the stairs lead to is built right away if this structure doesn't have it yet
+        const link = connectStairs({
+          rooms: allRooms,
+          room: currentRoom,
+          stair: newStair,
+          newStair: true,
+          shell: activeProperty?.shell,
+          outside: state.outside,
+          outdoorCo2Ppm: state.outside.co2Ppm
+        });
+        const size = `${link.dest.dimensions.length}′ × ${link.dest.dimensions.width}′`;
         onUpdateState(prev => {
           const rooms = prev.rooms && prev.rooms.length > 0 ? prev.rooms : [prev.room];
-          const nextRooms = rooms.map(rm =>
+          const nextRooms = link.apply(rooms.map(rm =>
             rm.id !== currentRoom.id ? rm : { ...rm, stairs: [...(rm.stairs || []), newStair] }
-          );
+          ));
           const nextActive = nextRooms.find(r => r.id === currentRoom.id) || currentRoom;
-          return { ...prev, rooms: nextRooms, room: nextActive };
+          return {
+            ...prev,
+            rooms: nextRooms,
+            room: nextActive,
+            journal: !link.created ? prev.journal : [
+              ...prev.journal,
+              {
+                id: `j-${Date.now()}`,
+                time: prev.simTime,
+                type: 'success',
+                category: 'general',
+                title: `Added ${link.dest.name}`,
+                message: `Built ${link.dest.name} (${size}) as one open floor, connected by stairs.`
+              }
+            ]
+          };
         });
-        addFloatingText(dir === 'up' ? '⬆️ Placed Stairs Up' : '⬇️ Placed Stairs Down', sx, sy, '#34d399');
+        const arrow = dir === 'up' ? '⬆️' : '⬇️';
+        addFloatingText(link.created ? `${arrow} Built ${link.dest.name} · ${size}` : `${arrow} Stairs to ${link.dest.name}`, sx, sy, '#34d399');
         return;
       }
 

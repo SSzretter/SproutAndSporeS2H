@@ -907,11 +907,15 @@ function SceneContent(props: GameSceneProps & { labels: WorldLabel[]; labelRegis
   };
 
   const handleFloorClick = (e: ThreeEvent<MouseEvent>) => {
+    // The lawn runs under the room floor and shares this handler: only the surface hit first counts,
+    // or one click would place two of everything
+    e.stopPropagation();
     if (e.delta > DRAG_CLICK_THRESHOLD_PX) return;
     onClickFloor(e.point.x, e.point.z);
   };
 
   const handleFloorMove = (e: ThreeEvent<PointerEvent>) => {
+    e.stopPropagation();
     if (onFloorHover) onFloorHover(e.point.x, e.point.z);
   };
 
