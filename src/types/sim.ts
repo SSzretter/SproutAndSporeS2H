@@ -587,6 +587,17 @@ export interface Staircase {
   label?: string;
 }
 
+export interface RoomZoneClimate {
+  id: string;
+  name: string;
+  areaSqFt: number;
+  volumeCuFt: number;
+  bounds: { minX: number; minY: number; maxX: number; maxY: number };
+  center: { x: number; y: number };
+  doorCount: number;
+  climate: Climate;
+}
+
 export interface Room {
   id: string;
   name: string;
@@ -598,6 +609,7 @@ export interface Room {
   placedDoors?: PlacedDoor[]; // User-placed doors along exterior/room walls
   interiorWalls?: InteriorWall[]; // User-placed interior partition walls
   stairs?: Staircase[]; // User-placed staircases connecting levels up/down
+  zones?: RoomZoneClimate[]; // Enclosed sub-rooms formed by constructed walls & doors
   floorLevel?: number; // -1 = Basement (below/partially below ground), 0 = Ground Floor, 1 = 2nd Floor, etc.
   environmentType?: RoomEnvironmentType; // 'indoor' | 'outdoor_garden' | 'greenhouse'
   gardenConfig?: GardenLayoutConfig;

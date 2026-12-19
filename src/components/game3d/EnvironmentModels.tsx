@@ -921,26 +921,33 @@ export function TentModel({
   );
 }
 
-/** User-placed interior partition wall inside a room (with optional 3 ft cased doorway opening). */
+/** User-placed interior partition wall inside a room (with optional animated 3 ft cased doorway). */
 export function InteriorWallModel({
   wall,
   roomHeight,
+  playerRef,
   isPreview = false,
   highlighted = false,
+  previewDoorOffsetFt,
   onClick,
   onHover
 }: {
   wall: InteriorWall;
   roomHeight: number;
+  playerRef?: React.MutableRefObject<{ x: number; y: number }>;
   isPreview?: boolean;
   highlighted?: boolean;
+  previewDoorOffsetFt?: number | null;
   onClick?: (wall: InteriorWall, pointX: number, pointZ: number) => void;
   onHover?: (wall: InteriorWall | null) => void;
 }) {
   const dx = wall.x2 - wall.x1;
   const dz = wall.y2 - wall.y1;
-  const len = Math.hypot(dx, dz);
-  if (len < 0.4) return null;
+  const len = Math.hypot(dx, dySafe(dz));
+  const hingeRef = useRef<THREE.Group>(null);
+  const openAmtRef = useRef(0);
+  const swingSignRef = useRef(1);
+  const wasOpenRef = useRef(false);
 
   const angleY = -Math.atan2(dz, dx);
   const wallH = wall.heightFt ?? Math.min(roomHeight, 8.5);
@@ -952,6 +959,32 @@ export function InteriorWallModel({
     ? Math.max(doorWidth / 2 + 0.3, Math.min(len - doorWidth / 2 - 0.3, wall.doorOffsetFt ?? len / 2))
     : 0;
 
+  useFrame((_, rawDt) => {
+    if (!canHaveDoor || isPreview || !playerRef?.current || !hingeRef.current || len < 3.8) return;
+    const p = playerRef.current;
+    const ux = dx / len;
+    const uz = dz / len;
+    // Project player into wall-local coords (along = distance from x1/y1, perp = signed side)
+    const relX = p.x - wall.x1;
+    const relZ = p.y - wall.y1;
+    const along = relX * ux + relZ * uz - doorCenter;
+    const perp = -relX * uz + relZ * ux;
+
+    const shouldOpen = Math.abs(along) < 2.6 && Math.abs(perp) < 4.5;
+    if (shouldOpen && !wasOpenRef.current) {
+      swingSignRef.current = perp >= 0 ? -1 : 1;
+    }
+    wasOpenRef.current = shouldOpen;
+
+    const dt = Math.min(rawDt, 0.1);
+    const target = shouldOpen ? 1 : 0;
+    openAmtRef.current += (target - openAmtRef.current) * (1 - Math.exp(-8.5 * dt));
+    if (Math.abs(openAmtRef.current - target) < 0.002) openAmtRef.current = target;
+    hingeRef.current.rotation.y = openAmtRef.current * swingSignRef.current * 1.72;
+  });
+
+  if (len < 0.4) return null;
+
   const segments: Array<{ start: number; end: number }> = canHaveDoor
     ? [
         { start: 0, end: doorCenter - doorWidth / 2 },
@@ -961,6 +994,10 @@ export function InteriorWallModel({
 
   const wallColor = isPreview ? '#34d399' : highlighted ? '#fbbf24' : '#d4d4d8';
   const wallOpacity = isPreview ? 0.55 : 0.9;
+  const clampedPreviewOff =
+    previewDoorOffsetFt != null && len >= 3.8
+      ? Math.max(doorWidth / 2 + 0.3, Math.min(len - doorWidth / 2 - 0.3, previewDoorOffsetFt))
+      : null;
 
   return (
     <group
@@ -996,7 +1033,7 @@ export function InteriorWallModel({
         );
       })}
 
-      {/* Doorway header & wooden casing when wall has a doorway */}
+      {/* Doorway header, wooden casing, and animated swinging door leaf */}
       {canHaveDoor && (
         <group position={[doorCenter, 0, 0]}>
           {wallH - doorHeight > 0.15 && (
@@ -1018,10 +1055,65 @@ export function InteriorWallModel({
             <boxGeometry args={[doorWidth + 0.16, 0.18, thick + 0.1]} />
             <meshStandardMaterial color="#78350f" roughness={0.7} />
           </mesh>
+          {/* Threshold plate */}
+          {!isPreview && (
+            <mesh position={[0, 0.02, 0]} raycast={() => null}>
+              <boxGeometry args={[doorWidth, 0.04, thick + 0.14]} />
+              <meshStandardMaterial color="#52525b" roughness={0.8} metalness={0.3} />
+            </mesh>
+          )}
+          {/* Animated hinged interior door leaf */}
+          <group ref={hingeRef} position={[-doorWidth / 2 + 0.14, 0, 0]}>
+            <group position={[doorWidth / 2 - 0.14, 0, 0]}>
+              <mesh position={[0, doorHeight / 2, 0]}>
+                <boxGeometry args={[doorWidth - 0.3, doorHeight - 0.12, 0.16]} />
+                <meshStandardMaterial color="#7c2d12" roughness={0.55} />
+              </mesh>
+              <mesh position={[0, doorHeight * 0.72, 0.09]} raycast={() => null}>
+                <boxGeometry args={[doorWidth - 0.85, doorHeight * 0.32, 0.03]} />
+                <meshStandardMaterial color="#9a3412" roughness={0.45} />
+              </mesh>
+              <mesh position={[0, doorHeight * 0.72, -0.09]} raycast={() => null}>
+                <boxGeometry args={[doorWidth - 0.85, doorHeight * 0.32, 0.03]} />
+                <meshStandardMaterial color="#9a3412" roughness={0.45} />
+              </mesh>
+              <mesh position={[0, doorHeight * 0.28, 0.09]} raycast={() => null}>
+                <boxGeometry args={[doorWidth - 0.85, doorHeight * 0.32, 0.03]} />
+                <meshStandardMaterial color="#9a3412" roughness={0.45} />
+              </mesh>
+              <mesh position={[0, doorHeight * 0.28, -0.09]} raycast={() => null}>
+                <boxGeometry args={[doorWidth - 0.85, doorHeight * 0.32, 0.03]} />
+                <meshStandardMaterial color="#9a3412" roughness={0.45} />
+              </mesh>
+              {/* Handles on both faces */}
+              <mesh position={[doorWidth / 2 - 0.42, 3.25, 0.13]} raycast={() => null}>
+                <cylinderGeometry args={[0.055, 0.055, 0.34, 8]} />
+                <meshStandardMaterial color="#fbbf24" metalness={0.8} roughness={0.2} />
+              </mesh>
+              <mesh position={[doorWidth / 2 - 0.42, 3.25, -0.13]} raycast={() => null}>
+                <cylinderGeometry args={[0.055, 0.055, 0.34, 8]} />
+                <meshStandardMaterial color="#fbbf24" metalness={0.8} roughness={0.2} />
+              </mesh>
+            </group>
+          </group>
+        </group>
+      )}
+
+      {/* Translucent placement preview when hovering this wall with the Door tool */}
+      {clampedPreviewOff != null && (
+        <group position={[clampedPreviewOff, 0, 0]} raycast={() => null}>
+          <mesh position={[0, doorHeight / 2, 0]}>
+            <boxGeometry args={[doorWidth, doorHeight, thick + 0.18]} />
+            <meshStandardMaterial color="#34d399" emissive="#10b981" emissiveIntensity={0.45} transparent opacity={0.48} />
+          </mesh>
         </group>
       )}
     </group>
   );
+}
+
+function dySafe(v: number): number {
+  return Number.isFinite(v) ? v : 0;
 }
 
 /** Placed staircase (up to next floor or down into basement) with oak treads and handrails. */

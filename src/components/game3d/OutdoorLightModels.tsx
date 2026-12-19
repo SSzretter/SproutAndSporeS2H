@@ -242,22 +242,26 @@ const MAX_ACTIVE_OUTDOOR_LIGHTS = 8;
 
 function FloodlightSpotEmitter({
   position,
-  targetPos,
+  tx,
+  ty,
+  tz,
   color,
   intensity,
   distance,
 }: {
   position: [number, number, number];
-  targetPos: [number, number, number];
+  tx: number;
+  ty: number;
+  tz: number;
   color: string;
   intensity: number;
   distance: number;
 }) {
   const target = React.useMemo(() => new THREE.Object3D(), []);
   React.useEffect(() => {
-    target.position.set(targetPos[0], targetPos[1], targetPos[2]);
+    target.position.set(tx, ty, tz);
     target.updateMatrixWorld();
-  }, [target, targetPos]);
+  }, [target, tx, ty, tz]);
 
   return (
     <>
@@ -350,7 +354,9 @@ export function OutdoorLightPoolRig({
           <FloodlightSpotEmitter
             key={`ol-${prop.id}`}
             position={[emitX, emitY, emitZ]}
-            targetPos={[px + fwdX * 11, Math.max(0, pz - 8), py + fwdZ * 11]}
+            tx={px + fwdX * 11}
+            ty={Math.max(0, pz - 8)}
+            tz={py + fwdZ * 11}
             color={color}
             intensity={output * 65}
             distance={42}

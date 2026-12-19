@@ -38,6 +38,7 @@ export type HoverTarget =
 export type BuildPreview =
   | { kind: 'wall'; wall: InteriorWall }
   | { kind: 'door'; door: Doorway }
+  | { kind: 'interior_door'; wallId: string; offsetFt: number }
   | { kind: 'stair'; stair: Staircase }
   | { kind: 'prop'; prop: PropItem };
 
@@ -948,7 +949,9 @@ function SceneContent(props: GameSceneProps & { labels: WorldLabel[]; labelRegis
           key={wall.id}
           wall={wall}
           roomHeight={room.dimensions.height}
+          playerRef={playerRef}
           highlighted={hoveredId === wall.id}
+          previewDoorOffsetFt={buildPreview?.kind === 'interior_door' && buildPreview.wallId === wall.id ? buildPreview.offsetFt : null}
           onClick={onClickWall}
           onHover={w => onHover(w ? { kind: 'wall', wall: w } : null)}
         />

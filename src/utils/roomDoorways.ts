@@ -102,6 +102,19 @@ function isOutdoorRoom(room: Room) {
   return room.environmentType === 'outdoor_garden' || room.environmentType === 'greenhouse';
 }
 
+/** Default human-friendly label for an exterior door based on which wall it sits on. */
+export function getDefaultOutsideDoorLabel(side: WallSide): string {
+  switch (side) {
+    case 'front':
+      return 'Front Door';
+    case 'back':
+      return 'Back Door';
+    case 'left':
+    case 'right':
+      return 'Side Door';
+  }
+}
+
 /**
  * Resolves only the explicit doors placed on a room (either via `room.placedDoors` or explicit `room.doors` links).
  * No automatic green Add Room portals or automatic exterior doors are injected.
@@ -109,22 +122,14 @@ function isOutdoorRoom(room: Room) {
 export function resolveRoomDoorways(currentRoom: Room, allRooms: Room[]): Doorway[] {
   const active = allRooms.find(r => r.id === currentRoom.id) || currentRoom;
   const result: Doorway[] = [];
-  const coveredWalls = new Set<WallSide>();
-  const outsideTarget = resolveOutsideDestination(active, allRooms);
-  const defaultOutsideLabel = !outsideTarget
-    ? '🌳 Outside'
-    : isOutdoorRoom(outsideTarget)
-      ? `🌳 ${outsideTarget.name}`
-      : '🏠 Back inside';
 
   // 1. User-placed explicit doors (support exact offsets along walls)
   for (const pd of active.placedDoors || []) {
     if (pd.targetType === 'outside') {
-      coveredWalls.add(pd.wall);
       result.push({
         id: pd.id,
         roomId: OUTSIDE_DOOR_ID,
-        label: pd.label || defaultOutsideLabel,
+        label: pd.label || getDefaultOutsideDoorLabel(pd.wall),
         side: pd.wall,
         offsetFt: clampDoorOffsetFt(active, pd.wall, pd.offsetFt),
         isReturn: false,
@@ -134,7 +139,6 @@ export function resolveRoomDoorways(currentRoom: Room, allRooms: Room[]): Doorwa
       const targetRoom = allRooms.find(r => r.id === pd.targetRoomId && r.id !== active.id);
       if (targetRoom) {
         const crosses = isOutdoorRoom(targetRoom) !== isOutdoorRoom(active);
-        coveredWalls.add(pd.wall);
         result.push({
           id: pd.id,
           roomId: targetRoom.id,
@@ -160,7 +164,7 @@ export function resolveRoomDoorways(currentRoom: Room, allRooms: Room[]): Doorwa
         result.push({
           id: `legacy-out-${side}`,
           roomId: OUTSIDE_DOOR_ID,
-          label: defaultOutsideLabel,
+          label: getDefaultOutsideDoorLabel(side),
           side,
           offsetFt: getWallLengthFt(active, side) / 2,
           isReturn: false,

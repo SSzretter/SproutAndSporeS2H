@@ -1,6 +1,6 @@
 import { createRng, hashString, tickRandom } from './rng';
 import { stepRoomEnergy } from './energy';
-import { Climate, OutsideConditions, PlantItem, MushroomItem, EquipmentItem, Item, PersonItem, PetItem, Room, Tent, ControllerPriority, JournalCategory } from '../types/sim';
+import { Climate, OutsideConditions, PlantItem, MushroomItem, EquipmentItem, Item, PersonItem, PetItem, Room, RoomZoneClimate, Tent, ControllerPriority, JournalCategory } from '../types/sim';
 import { evaluatePlantStageSuitability, getNextPlantStage, DEFAULT_STAGE_DURATIONS, getPepperCultivar, getPlantTargetSize, getContainerSizeFactor } from './plantLifecycle';
 import { syncItemGeometry, getDefaultContainerVolumeGallons } from './spatial';
 import { getDuctTargetTent, getDuctedEquipmentForTent, getMistWaterEffects, isHumidifier, stepReservoirTempF, getRootZoneHeat, applyRootZoneHeat, HOSE_DELIVERY_EFFICIENCY, RootZoneHeat, isReservoirEmpty, getOutdoorVentedCfm, getOutdoorFanShare, isDehumidifier, isBucketFull, getReservoirLevelL, getBucketLevelL, getBucketCapacityL, getMistWaterUseLph, getDehumidifierExtractionLph, absoluteHumidityGm3, shareEnclosureWater, CUBIC_METRES_PER_CUBIC_FOOT, MIST_EVAPORATION_EFFICIENCY } from './equipmentLinks';
@@ -14,6 +14,7 @@ import { getRackTrayMatRiseF, hasRackFloorHeatMat } from './equipmentLinks';
 import { getPhotoperiodHours } from './cropIssues';
 import { calculateTrayMicroclimate, isTrayWet } from './growRacks';
 import { getOccupantPresenceFraction } from './npcSchedule';
+import { partitionRoomByWalls, findZoneIndexAtPoint } from './roomZones';
 
 export interface SimulationEvent {
   type: 'warning' | 'info' | 'success' | 'action';
@@ -1233,21 +1234,147 @@ export function simulateEnvironmentTick(
   ], { simTime: currentSimTime, elapsedMinutes }, events);
   const finalTents = updatedTents.map((t, i) => ({ ...t, items: fedTentItems[i] }));
 
+  const baseClimate: Climate = {
+    tempF: roomTempF,
+    tempC: roomTempC,
+    // One decimal keeps small per-minute vapour flows (tent exhaust, single units) without long decimals in the UI
+    rh: roomRH, // unrounded (see above); displays round it
+    lightPPFD: roomLightPPFD,
+    vpdKpa: roomVPD,
+    // One decimal: per-minute exchange with tents and outdoors is a fraction of a ppm
+    co2Ppm: Math.round(Math.max(350, Math.min(5000, roomCo2)) * 10) / 10
+  };
+
+  // Detect and independently simulate enclosed sub-rooms formed by constructed walls & doors
+  let nextZones: RoomZoneClimate[] | undefined;
+  if (!isOutdoorGarden && !isGreenhouse && (room.interiorWalls?.length ?? 0) > 0) {
+    const partition = partitionRoomByWalls(room);
+    if (partition.zones.length >= 2) {
+      const prevZones = room.zones || [];
+      const dtHours = elapsedMinutes / 60;
+      const ach = room.airChangesPerHour || 0.35;
+      const outsideVapor = absoluteHumidityGm3(outside.tempF, outside.rh);
+
+      nextZones = partition.zones.map((dz, zIdx) => {
+        const prevMatch =
+          prevZones.find(pz => pz.id === dz.id) ||
+          prevZones.find(pz => Math.hypot(pz.center.x - dz.center.x, pz.center.y - dz.center.y) < 3.5);
+        let zTempF = prevMatch ? prevMatch.climate.tempF : baseClimate.tempF;
+        let zRH = prevMatch ? prevMatch.climate.rh : baseClimate.rh;
+        let zCo2 = prevMatch ? prevMatch.climate.co2Ppm : baseClimate.co2Ppm;
+        let zPpfd = 10;
+
+        const zoneItems = fedRoomItems.filter(it => {
+          const px = it.position?.x ?? dz.center.x;
+          const py = it.position?.y ?? dz.center.y;
+          return findZoneIndexAtPoint(partition, px, py) === zIdx;
+        });
+        const zoneTents = finalTents.filter(t => {
+          const tx = (t.position?.x ?? dz.center.x) + t.dimensions.length / 2;
+          const ty = (t.position?.y ?? dz.center.y) + t.dimensions.width / 2;
+          return findZoneIndexAtPoint(partition, tx, ty) === zIdx;
+        });
+
+        const zVolCuFt = Math.max(80, dz.volumeCuFt);
+        const zVolM3 = zVolCuFt * CUBIC_METRES_PER_CUBIC_FOOT;
+        const zMoistureM3 = zVolM3 * ROOM_MOISTURE_BUFFER;
+        let zVaporGm3 = absoluteHumidityGm3(zTempF, zRH);
+
+        // Outdoor air infiltration + mild leakage across interior partition walls/doors
+        const infil = Math.min(0.4, ach * dtHours);
+        zVaporGm3 += ((outsideVapor - zVaporGm3) * infil) / ROOM_MOISTURE_BUFFER;
+        zCo2 += (outside.co2Ppm - zCo2) * infil;
+
+        const wallLeak = Math.min(0.25, (0.06 + dz.doorCount * 0.025) * dtHours);
+        zTempF += (baseClimate.tempF - zTempF) * wallLeak;
+        zCo2 += (baseClimate.co2Ppm - zCo2) * wallLeak;
+        zVaporGm3 += ((absoluteHumidityGm3(baseClimate.tempF, baseClimate.rh) - zVaporGm3) * wallLeak) / ROOM_MOISTURE_BUFFER;
+
+        // Equipment heat, lights, CO2, humidity & plant transpiration physically inside this zone
+        const zTranspLph = getEnclosureTranspirationLph(zoneItems, prevMatch?.climate || baseClimate);
+        zVaporGm3 += (zTranspLph * dtHours * 1000) / zMoistureM3;
+
+        let zHeatWatts = -zTranspLph * LATENT_WATTS_PER_LITRE_HOUR;
+        let zActiveLightWatts = 0;
+        for (const it of [...zoneItems, ...zoneTents.flatMap(t => t.items)]) {
+          zHeatWatts += getItemHeatWatts(it, hour, { simTime: currentSimTime, elapsedMinutes });
+          if (it.category === 'equipment' && it.type === 'grow_light' && it.powerOn && isLightScheduledOn(hour, it.schedule)) {
+            zActiveLightWatts += it.powerWatts || 0;
+          }
+        }
+        if (zActiveLightWatts > 0) {
+          const areaM2 = Math.max(0.5, dz.areaSqFt * 0.092903);
+          zPpfd = Math.min(1800, Math.round((zActiveLightWatts * 2.2) / areaM2));
+        }
+
+        // Zone temperature step using lightweight heat capacity proportional to zone volume
+        const zBtuh = zHeatWatts * 3.412;
+        const zLossUa = Math.max(12, dz.areaSqFt * 0.45);
+        const zCap = Math.max(20, zVolCuFt * 0.018 + dz.areaSqFt * 1.2);
+        const zEqF = baseClimate.tempF + zBtuh / zLossUa;
+        zTempF = zEqF + (zTempF - zEqF) * Math.exp(-(zLossUa / zCap) * dtHours);
+
+        // Humidifiers / dehumidifiers / CO2 generators located in this zone
+        for (const it of zoneItems) {
+          if (it.category !== 'equipment' || !it.powerOn) continue;
+          if (it.type === 'humidifier' && !isReservoirEmpty(it)) {
+            const target = it.targetRh ?? 60;
+            const sat = absoluteHumidityGm3(zTempF, 100);
+            const curRh = Math.max(5, Math.min(100, (zVaporGm3 / sat) * 100));
+            if (curRh < target) {
+              const { outputFactor } = getMistWaterEffects(it.reservoirTempF ?? zTempF, zTempF);
+              const maxG = getMistWaterUseLph(it, it.setting) * outputFactor * dtHours * 1000 * MIST_EVAPORATION_EFFICIENCY;
+              zVaporGm3 += Math.min(maxG, ((target - curRh) / 100) * sat * zMoistureM3) / zMoistureM3;
+            }
+          } else if (it.type === 'dehumidifier' && !isBucketFull(it)) {
+            const target = it.targetRh ?? 50;
+            const sat = absoluteHumidityGm3(zTempF, 100);
+            const curRh = Math.max(5, Math.min(100, (zVaporGm3 / sat) * 100));
+            if (curRh > target) {
+              const capG = getDehumidifierExtractionLph(it, it.setting, curRh, zTempF) * dtHours * 1000;
+              zVaporGm3 -= Math.min(capG, ((curRh - target) / 100) * sat * zMoistureM3) / zMoistureM3;
+            }
+          } else if (it.type === 'co2_regulator' && !getDuctTargetTent(room, it)) {
+            const target = it.targetCo2Ppm ?? 1000;
+            if (zCo2 < target) {
+              zCo2 = Math.min(target, zCo2 + 15 * ((it.setting ?? 50) / 100) * (elapsedMinutes / 5));
+            }
+          }
+        }
+
+        // Convert vapor density back to RH at updated zone temperature
+        zRH = Math.max(5, Math.min(100, (Math.max(0, zVaporGm3) / absoluteHumidityGm3(zTempF, 100)) * 100));
+        const zTempC = fahrenheitToCelsius(zTempF);
+        const zVpd = calculateVPD(zTempF, zRH);
+
+        return {
+          id: dz.id,
+          name: dz.name,
+          areaSqFt: dz.areaSqFt,
+          volumeCuFt: dz.volumeCuFt,
+          bounds: dz.bounds,
+          center: dz.center,
+          doorCount: dz.doorCount,
+          climate: {
+            tempF: zTempF,
+            tempC: zTempC,
+            rh: zRH,
+            lightPPFD: zPpfd,
+            vpdKpa: zVpd,
+            co2Ppm: Math.round(Math.max(350, Math.min(5000, zCo2)) * 10) / 10
+          }
+        };
+      });
+    }
+  }
+
   return {
     room: {
       ...room,
       // Metered from what every unit did this tick (thermostats, schedules, controllers)
       energy: stepRoomEnergy({ ...room, items: fedRoomItems, tents: finalTents }, currentSimTime, elapsedMinutes),
-      climate: {
-        tempF: roomTempF,
-        tempC: roomTempC,
-        // One decimal keeps small per-minute vapour flows (tent exhaust, single units) without long decimals in the UI
-        rh: roomRH, // unrounded (see above); displays round it
-        lightPPFD: roomLightPPFD,
-        vpdKpa: roomVPD,
-        // One decimal: per-minute exchange with tents and outdoors is a fraction of a ppm
-        co2Ppm: Math.round(Math.max(350, Math.min(5000, roomCo2)) * 10) / 10
-      },
+      climate: baseClimate,
+      zones: nextZones,
       tents: finalTents,
       items: fedRoomItems
     },
