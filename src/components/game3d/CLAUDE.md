@@ -46,7 +46,7 @@ Each piece of equipment gets a status LED from `getEquipmentActivity`.
 
 **Interaction rules:**
 - Clicks after a camera drag are ignored (`e.delta`).
-- Tents are clickable everywhere but defer to any item under the pointer (`ITEM_USER_DATA` + `pointerHitsItem`).
+- Tents are clickable everywhere but defer to their own items under the pointer (`pointerHitsTentItem`), never to things behind the tent. From indoors, yard props behind the house walls take no clicks or hover (`behindHouseWall`).
 - Ceiling-mounted gear is clickable only through a small hit box on top, so it never blocks the canopy.
 - Hoses and ducts never take pointer events (`raycast={() => null}`).
 - Walls facing the camera fade out (`FadingWall`).
@@ -91,6 +91,7 @@ The camera is `FollowCamera` (`FollowCamera.tsx`, tuning in `FOLLOW_CAM`), an ov
 **Build mode** (`GameWorld.tsx`, key 6; Escape leaves it):
 - Doors need a wall: a click within `DOOR_WALL_SNAP_FT` of a room or greenhouse perimeter wall, or on an interior wall. Outdoor gardens take none.
 - Stairs only go in indoor rooms. Placing one builds the floor it leads to (`connectStairs` in `houseGenerator.ts`): one open floor with the same footprint as the room the stairs are in, outside walls only, plus a linked return stair at the same spot. It reuses a floor already joined by stairs or with a matching footprint, never another building on that level. Stairs with no floor yet (older saves, dashboard) build it on first use. Removing stairs removes both ends and keeps the floor. Floors off the ground skip yard prop seeding.
+- A tent or item added from the 3D view isn't created until a spot is clicked: `App` holds it as `pendingPlacement`, and `MousePlacer` (`GameScene.tsx`) draws a ghost under the pointer, red where `getTentPlacementIssue` / `getItemPlacementIssue` (`spatial.ts`) find something in the way. Items stay in the tent or room chosen in the dialog and keep their usual height (lights hang). Q turns a tent, Esc or right-click cancels, and Auto-place falls back to `placeItemInFreeSpace`. Rack-sown plants and attached heat mats (`canPlaceByHand`) skip this, and the dashboard still auto-places.
 - The house exterior (`HouseShellExterior`) is only a perimeter foundation band and a fading roof around the room's own walls: no separate siding and no slab over the floor.
 - Held movement keys live in `keysPressedRef` (the key effect re-runs every sim tick). The step function (`moveStepRef`) runs from `PlayerAvatar`'s frame callback, once per rendered frame, scaled by real elapsed time: walk ~4.3 ft/s, Shift run ~13 ft/s.
 

@@ -34,21 +34,6 @@ export const TENT_CATALOG: CatalogTentModel[] = [
     iconColor: 'text-sky-400'
   },
   {
-    id: 'aci-cloudlab-propagation',
-    brand: 'AC Infinity',
-    modelName: 'CLOUDLAB Propagation Tent',
-    shortCode: '2x2x3',
-    dimensions: { length: 2.0, width: 2.0, height: 3.0, unit: 'ft' },
-    dimensionsInches: '24" × 24" × 36"',
-    mylarRating: '2000D Diamond Mylar',
-    poleDiameter: '22mm Steel Poles',
-    ventPorts: 'Dual 4" & 6" Cinch Ports',
-    weightCapacityLbs: 120,
-    description: 'Compact 3-foot low-profile propagation tent designed for seed germination, clone rooting trays, and seedling heat mats.',
-    recommendedUse: 'Seed Germination, Clones & Propagation Trays',
-    iconColor: 'text-sky-400'
-  },
-  {
     id: 'aci-cloudlab-422',
     brand: 'AC Infinity',
     modelName: 'CLOUDLAB 422',

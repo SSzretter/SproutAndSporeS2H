@@ -106,7 +106,8 @@ export const AddItemModal: React.FC<AddItemModalProps> = ({
   React.useEffect(() => {
     if (isOpen && targetTentId) {
       setSelectedDestinationTentId(targetTentId);
-      setActiveTab(prev => prev === 'tent' ? 'plant' : prev);
+      // Tents hold crops and gear only: no tent-in-tent, people or pets
+      setActiveTab(prev => prev === 'tent' || prev === 'person' || prev === 'pet' ? 'plant' : prev);
     }
   }, [targetTentId, isOpen]);
 
@@ -136,7 +137,7 @@ export const AddItemModal: React.FC<AddItemModalProps> = ({
 
   // Tent Catalog & Form State
   const [tentBrandFilter, setTentBrandFilter] = useState<'all' | 'AC Infinity' | 'Spider Farmer' | 'Custom'>('AC Infinity');
-  const [selectedCatalogTent, setSelectedCatalogTent] = useState<CatalogTentModel>(TENT_CATALOG[7]); // CLOUDLAB 844 default
+  const [selectedCatalogTent, setSelectedCatalogTent] = useState<CatalogTentModel>(TENT_CATALOG.find(t => t.id === 'aci-cloudlab-844') ?? TENT_CATALOG[0]);
   const [tentFriendlyName, setTentFriendlyName] = useState('Grow Tent #1');
   const [customTentName, setCustomTentName] = useState('Custom Grow Tent');
   const [customLength, setCustomLength] = useState(4);
@@ -608,12 +609,6 @@ export const AddItemModal: React.FC<AddItemModalProps> = ({
 
   const handleCreatePerson = () => {
     const spec = PERSON_ACTIVITY_SPECS[personActivity];
-    const targetDims = selectedDestinationTentId && selectedDestinationTentId !== 'room' 
-      ? (room.tents.find(t => t.id === selectedDestinationTentId)?.dimensions || room.dimensions)
-      : room.dimensions;
-    const count = selectedDestinationTentId && selectedDestinationTentId !== 'room'
-      ? (room.tents.find(t => t.id === selectedDestinationTentId)?.items.length || 0)
-      : room.items.length;
 
     const meta = ROLE_METADATA[personRole] || ROLE_METADATA.resident;
     const now = simTime || Date.now();
@@ -629,7 +624,7 @@ export const AddItemModal: React.FC<AddItemModalProps> = ({
       heatOutputWatts: spec.watts,
       moistureLitersPerDay: spec.moisture,
       dimensions: getDefaultItemDimensions({ category: 'person' }),
-      position: getDefaultSpatialPosition('person', targetDims, count),
+      position: getDefaultSpatialPosition('person', room.dimensions, room.items.length),
       currentAction: personRole === 'resident' ? 'Resting in facility space' : 'On standby for duties',
       shirtColor: meta.shirtColor,
       hatColor: meta.hatColor,
@@ -647,7 +642,7 @@ export const AddItemModal: React.FC<AddItemModalProps> = ({
       ],
       notes: `${meta.title} (${spec.label}) exhaling ~${spec.co2} L/hr CO₂ with ${spec.watts}W metabolic heat.`
     };
-    onAddItem(newPerson, selectedDestinationTentId === 'room' ? null : selectedDestinationTentId);
+    onAddItem(newPerson, null); // People and pets live in rooms, never in a tent
     onClose();
   };
 
@@ -659,12 +654,6 @@ export const AddItemModal: React.FC<AddItemModalProps> = ({
       cat: { co2: 2.2, watts: 12, moisture: 0.18, label: 'Domestic Cat (8-15 lbs)' }
     };
     const spec = petSpecs[petType];
-    const targetDims = selectedDestinationTentId && selectedDestinationTentId !== 'room' 
-      ? (room.tents.find(t => t.id === selectedDestinationTentId)?.dimensions || room.dimensions)
-      : room.dimensions;
-    const count = selectedDestinationTentId && selectedDestinationTentId !== 'room'
-      ? (room.tents.find(t => t.id === selectedDestinationTentId)?.items.length || 0)
-      : room.items.length;
 
     const newPet: PetItem = {
       id: `pet-${Date.now()}`,
@@ -676,10 +665,10 @@ export const AddItemModal: React.FC<AddItemModalProps> = ({
       heatOutputWatts: spec.watts,
       moistureLitersPerDay: spec.moisture,
       dimensions: getDefaultItemDimensions({ category: 'pet', petType }),
-      position: getDefaultSpatialPosition('pet', targetDims, count),
+      position: getDefaultSpatialPosition('pet', room.dimensions, room.items.length),
       notes: `Pet occupant exhaling ~${spec.co2} L/hr CO₂ with ${spec.watts}W body warmth.`
     };
-    onAddItem(newPet, selectedDestinationTentId === 'room' ? null : selectedDestinationTentId);
+    onAddItem(newPet, null); // People and pets live in rooms, never in a tent
     onClose();
   };
 
@@ -711,7 +700,7 @@ export const AddItemModal: React.FC<AddItemModalProps> = ({
         </div>
 
         {/* Tab Selection */}
-        <div className={`grid gap-2 my-4 ${targetTentId ? 'grid-cols-2 sm:grid-cols-5' : 'grid-cols-3 sm:grid-cols-6'}`}>
+        <div className={`grid gap-2 my-4 ${targetTentId ? 'grid-cols-3' : 'grid-cols-3 sm:grid-cols-6'}`}>
           {!targetTentId && (
             <button
               onClick={() => setActiveTab('tent')}
@@ -762,33 +751,37 @@ export const AddItemModal: React.FC<AddItemModalProps> = ({
             <span>Gear</span>
           </button>
 
-          <button
-            onClick={() => setActiveTab('person')}
-            className={`py-2 px-2.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 border transition-all ${
-              activeTab === 'person'
-                ? 'bg-violet-600 border-violet-500 text-white shadow-sm'
-                : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-zinc-200'
-            }`}
-          >
-            <User className="w-3.5 h-3.5" />
-            <span>Person</span>
-          </button>
+          {!targetTentId && (
+            <>
+              <button
+                onClick={() => setActiveTab('person')}
+                className={`py-2 px-2.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 border transition-all ${
+                  activeTab === 'person'
+                    ? 'bg-violet-600 border-violet-500 text-white shadow-sm'
+                    : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                <User className="w-3.5 h-3.5" />
+                <span>Person</span>
+              </button>
 
-          <button
-            onClick={() => setActiveTab('pet')}
-            className={`py-2 px-2.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 border transition-all ${
-              activeTab === 'pet'
-                ? 'bg-rose-600 border-rose-500 text-white shadow-sm'
-                : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-zinc-200'
-            }`}
-          >
-            <Dog className="w-3.5 h-3.5" />
-            <span>Pet</span>
-          </button>
+              <button
+                onClick={() => setActiveTab('pet')}
+                className={`py-2 px-2.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 border transition-all ${
+                  activeTab === 'pet'
+                    ? 'bg-rose-600 border-rose-500 text-white shadow-sm'
+                    : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                <Dog className="w-3.5 h-3.5" />
+                <span>Pet</span>
+              </button>
+            </>
+          )}
         </div>
 
-        {/* Destination Target (for non-tent items) */}
-        {activeTab !== 'tent' && (
+        {/* Destination Target (crops and gear; people and pets always go in the room) */}
+        {activeTab !== 'tent' && activeTab !== 'person' && activeTab !== 'pet' && (
           <div className="mb-4 bg-zinc-950/70 border border-zinc-800 rounded-xl p-3">
             <label className="text-xs font-semibold text-zinc-300 block mb-1">
               Select Placement Destination:
@@ -2679,7 +2672,7 @@ export const AddItemModal: React.FC<AddItemModalProps> = ({
                 onClick={handleCreatePerson}
                 className="px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-xs font-bold text-white shadow-md shadow-violet-950/40"
               >
-                Add Person to {selectedDestinationTentId === 'room' ? 'Room' : 'Tent'}
+                Add Person to Room
               </button>
             </div>
           </div>
@@ -2784,7 +2777,7 @@ export const AddItemModal: React.FC<AddItemModalProps> = ({
                 onClick={handleCreatePet}
                 className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-xs font-bold text-white shadow-md shadow-rose-950/40"
               >
-                Add Pet to {selectedDestinationTentId === 'room' ? 'Room' : 'Tent'}
+                Add Pet to Room
               </button>
             </div>
           </div>

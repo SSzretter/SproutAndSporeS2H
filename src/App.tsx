@@ -18,7 +18,7 @@ import {
 import { loadSimulation, saveSimulation, resetSimulation, importSimulationJson, getLocalSavedMeta, normalizeSimulationState, createDefaultSimulationState } from './utils/storage';
 import { simulateEnvironmentTick } from './utils/physics';
 import { simulateNpcRoomTick } from './utils/npcWorker';
-import { syncItemGeometry, placeItemInFreeSpace, syncRoomRacks, placeNewRoomContents, clampItemPosition } from './utils/spatial';
+import { PendingPlacement, canPlaceByHand, syncItemGeometry, placeItemInFreeSpace, syncRoomRacks, placeNewRoomContents, clampItemPosition } from './utils/spatial';
 import { isGrowRack } from './utils/growRacks';
 import { migrateEquipmentLinks } from './utils/equipmentLinks';
 import { getPlantStageStartSize } from './utils/plantLifecycle';
@@ -1146,8 +1146,15 @@ export default function App() {
     });
   }, []);
 
+  // In the 3D view a new tent or item waits here until the player clicks a spot for it
+  const [pendingPlacement, setPendingPlacement] = useState<PendingPlacement | null>(null);
+  useEffect(() => {
+    if (viewMode !== 'game') setPendingPlacement(null);
+  }, [viewMode]);
+
   // Add Items (Plant, Mushroom, Equipment, Person, or Pet). Several at once when sowing a rack's trays.
-  const handleAddItems = useCallback((addedItems: Item[], tentId?: string | null) => {
+  // `exact`: they were clicked into place, so keep their positions.
+  const handleAddItems = useCallback((addedItems: Item[], tentId?: string | null, exact = false) => {
     if (addedItems.length === 0) return;
     const sizedItems = addedItems.map(syncItemGeometry);
     setState(prev => {
@@ -1166,7 +1173,7 @@ export default function App() {
       // Put the new item in open space instead of on top of what's already there
       const targetRoom = currentRooms.find(r => r.id === targetRoomId) || currentRooms[0];
       const targetTent = tentId ? targetRoom.tents.find(t => t.id === tentId) : undefined;
-      const newItems = sizedItems.map(item => placeItemInFreeSpace(item, targetRoom, targetTent));
+      const newItems = exact ? sizedItems : sizedItems.map(item => placeItemInFreeSpace(item, targetRoom, targetTent));
       const newItem = newItems[0];
 
       let destinationName = 'room';
@@ -1225,6 +1232,12 @@ export default function App() {
   }, []);
 
   const handleAddItem = useCallback((addedItem: Item, tentId?: string | null) => handleAddItems([addedItem], tentId), [handleAddItems]);
+
+  /** 3D view: hold a new item for the mouse, unless what it belongs to already decides its spot. */
+  const handlePickItem = useCallback((item: Item, tentId?: string | null) => {
+    if (canPlaceByHand(item)) setPendingPlacement({ kind: 'item', item: syncItemGeometry(item), tentId: tentId || null });
+    else handleAddItem(item, tentId);
+  }, [handleAddItem]);
 
   // Add Room (only attaches a doorway if an explicit source wall was requested)
   const handleAddRoom = useCallback((addedRoom: Room) => {
@@ -1595,6 +1608,13 @@ export default function App() {
               setAddModalRackId(rackId || null);
               setIsAddModalOpen(true);
             }}
+            pendingPlacement={pendingPlacement}
+            onPlacePending={(placement, exact) => {
+              setPendingPlacement(null);
+              if (placement.kind === 'tent') handleAddTent(placement.tent);
+              else handleAddItems([placement.item], placement.tentId, exact);
+            }}
+            onCancelPending={() => setPendingPlacement(null)}
             onOpenAddRoom={handleOpenAddRoom}
             onOpenHarvestModal={() => setIsHarvestModalOpen(true)}
             onOpenWorldMap={() => setIsLocationModalOpen(true)}
@@ -1816,8 +1836,8 @@ export default function App() {
         isOpen={isAddModalOpen}
         simTime={state.simTime}
         onClose={() => setIsAddModalOpen(false)}
-        onAddTent={handleAddTent}
-        onAddItem={handleAddItem}
+        onAddTent={viewMode === 'game' ? tent => setPendingPlacement({ kind: 'tent', tent }) : handleAddTent}
+        onAddItem={viewMode === 'game' ? handlePickItem : handleAddItem}
         onAddItems={handleAddItems}
       />
 

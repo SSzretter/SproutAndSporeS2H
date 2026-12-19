@@ -596,10 +596,11 @@ export function RoomModel({
 /** Marks a scene-graph subtree as an item, so container hit areas can defer to it. */
 export const ITEM_USER_DATA = { isItem: true };
 
-function pointerHitsItem(e: ThreeEvent<MouseEvent | PointerEvent>): boolean {
+/** True when the pointer is over something inside this tent (not something standing behind it). */
+function pointerHitsTentItem(e: ThreeEvent<MouseEvent | PointerEvent>, tent: Tent): boolean {
   return e.intersections.some(hit => {
     for (let o: THREE.Object3D | null = hit.object; o; o = o.parent) {
-      if (o.userData.isItem) return true;
+      if (o.userData.isItem) return tent.items.some(i => i.id === o!.userData.itemId);
     }
     return false;
   });
@@ -854,23 +855,23 @@ export function TentModel({
     { pos: [L, H, W / 2], size: [0.06, 0.06, W] }
   ];
 
-  // The whole tent (floor, frame, mylar walls) is clickable, but it steps aside whenever an
-  // item is also under the pointer so plants and gear inside stay clickable through the walls.
+  // The whole tent (floor, frame, mylar walls) is clickable, but it steps aside whenever one
+  // of its own items is under the pointer so plants and gear inside stay clickable through the walls.
   const handlers = {
     onClick: (e: ThreeEvent<MouseEvent>) => {
-      if (e.delta > 5 || pointerHitsItem(e)) return;
+      if (e.delta > 5 || pointerHitsTentItem(e, tent)) return;
       e.stopPropagation();
       onClick(tent);
     },
     // Right click (not a camera orbit drag) opens the tent's properties
     onContextMenu: (e: ThreeEvent<MouseEvent>) => {
       e.nativeEvent.preventDefault();
-      if (e.delta > 5 || pointerHitsItem(e)) return;
+      if (e.delta > 5 || pointerHitsTentItem(e, tent)) return;
       e.stopPropagation();
       onRightClick(tent);
     },
     onPointerMove: (e: ThreeEvent<PointerEvent>) => {
-      if (pointerHitsItem(e)) return;
+      if (pointerHitsTentItem(e, tent)) return;
       e.stopPropagation();
       onHover(tent, e);
     },

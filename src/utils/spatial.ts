@@ -535,3 +535,98 @@ export function placeNewRoomContents(room: Room): Room {
   }
   return next;
 }
+
+/** Back-left corner for a tent centred on floor point (x, y): snapped to half feet, kept inside the room. */
+export function snapTentPlacement(room: Room, dims: Dimensions, x: number, y: number): Position3D {
+  const place = (center: number, size: number, roomSize: number) =>
+    Math.max(0, Math.min(roomSize - size, Math.round((center - size / 2) * 2) / 2));
+  return { x: place(x, dims.length, room.dimensions.length), y: place(y, dims.width, room.dimensions.width), z: 0 };
+}
+
+const PLACE_EPS = 0.1; // touching is fine
+
+/** Stairs or an interior wall crossing a floor rectangle (room feet), or null when it's clear. */
+function getStructureIssue(room: Room, x0: number, y0: number, x1: number, y1: number): string | null {
+  const overlaps = (ax0: number, ay0: number, ax1: number, ay1: number) =>
+    ax0 < x1 - PLACE_EPS && ax1 > x0 + PLACE_EPS && ay0 < y1 - PLACE_EPS && ay1 > y0 + PLACE_EPS;
+  for (const s of room.stairs || []) {
+    const alongY = s.orientation === 'north' || s.orientation === 'south';
+    const hx = alongY ? 1.7 : 3.6; // half of the 3.4 × 7.2 ft staircase
+    const hy = alongY ? 3.6 : 1.7;
+    if (overlaps(s.x - hx, s.y - hy, s.x + hx, s.y + hy)) return 'Stairs are in the way';
+  }
+  for (const w of room.interiorWalls || []) {
+    const steps = Math.max(1, Math.ceil(Math.hypot(w.x2 - w.x1, w.y2 - w.y1) / 0.25));
+    for (let i = 0; i <= steps; i++) {
+      const x = w.x1 + ((w.x2 - w.x1) * i) / steps;
+      const y = w.y1 + ((w.y2 - w.y1) * i) / steps;
+      if (overlaps(x, y, x, y)) return 'A wall is in the way';
+    }
+  }
+  return null;
+}
+
+/** Tent back-left corner, clamped like the 3D view so checks match where the tent is drawn. */
+function getTentCorner(room: Room, t: Tent): Position3D {
+  const p = t.position || { x: 1, y: 1, z: 0 };
+  return {
+    x: Math.max(0, Math.min(Math.max(0, room.dimensions.length - t.dimensions.length), p.x)),
+    y: Math.max(0, Math.min(Math.max(0, room.dimensions.width - t.dimensions.width), p.y)),
+    z: p.z || 0
+  };
+}
+
+/** Why a new tent can't stand at `pos` (another tent, a wall or stairs in the way), or null when it can. */
+export function getTentPlacementIssue(room: Room, dims: Dimensions, pos: Position3D): string | null {
+  const { length: L, width: W } = room.dimensions;
+  if (dims.length > L + PLACE_EPS || dims.width > W + PLACE_EPS) return 'Tent is too big for this room';
+  const x1 = pos.x + dims.length;
+  const y1 = pos.y + dims.width;
+  for (const t of room.tents) {
+    const c = getTentCorner(room, t);
+    if (c.x < x1 - PLACE_EPS && c.x + t.dimensions.length > pos.x + PLACE_EPS &&
+        c.y < y1 - PLACE_EPS && c.y + t.dimensions.width > pos.y + PLACE_EPS) return `Overlaps ${t.name}`;
+  }
+  return getStructureIssue(room, pos.x, pos.y, x1, y1);
+}
+
+/** Something picked in the Add dialog that the player still has to place with the mouse (3D view). */
+export type PendingPlacement =
+  | { kind: 'tent'; tent: Tent }
+  | { kind: 'item'; item: Item; tentId: string | null }; // tentId: the tent it goes in, null = the room
+
+/** False for things whose spot is set by what they belong to: rack-grown plants and attached heat mats. */
+export function canPlaceByHand(item: Item): boolean {
+  return !isRackedPlant(item) && !(item.category === 'equipment' && !!item.attachedToId);
+}
+
+/**
+ * Item centre (container feet) for a pointer at (x, y): quarter-foot steps, inside the walls. The item
+ * keeps its usual height, so lights and duct fans still hang.
+ */
+export function snapItemPlacement(item: Item, container: Dimensions, x: number, y: number): Position3D {
+  const snap = (v: number) => Math.round(v * 4) / 4;
+  return clampItemPosition({ x: snap(x), y: snap(y), z: item.position?.z ?? 0 }, item.dimensions, container);
+}
+
+/** Why an item can't go at `pos` in the room or `tent`, or null when it can. People and pets move, so they never block. */
+export function getItemPlacementIssue(item: Item, pos: Position3D, room: Room, tent?: Tent): string | null {
+  const d = item.dimensions;
+  const hits = (x: number, y: number, z: number, o: Dimensions) =>
+    z < pos.z + d.height && pos.z < z + o.height &&
+    (d.length + o.length) / 2 - Math.abs(pos.x - x) > PLACE_EPS &&
+    (d.width + o.width) / 2 - Math.abs(pos.y - y) > PLACE_EPS;
+
+  const existing = tent ? tent.items : room.items;
+  for (const other of existing) {
+    if (other.category === 'person' || other.category === 'pet' || !other.position) continue;
+    if (isRackedPlant(other) || getAttachedPosition(other, existing, tent)) continue;
+    if (hits(other.position.x, other.position.y, other.position.z || 0, other.dimensions)) return `Overlaps ${other.name}`;
+  }
+  if (tent) return null;
+  for (const t of room.tents) {
+    const c = getTentCorner(room, t);
+    if (hits(c.x + t.dimensions.length / 2, c.y + t.dimensions.width / 2, c.z, t.dimensions)) return `Overlaps ${t.name}`;
+  }
+  return getStructureIssue(room, pos.x - d.length / 2, pos.y - d.width / 2, pos.x + d.length / 2, pos.y + d.width / 2);
+}

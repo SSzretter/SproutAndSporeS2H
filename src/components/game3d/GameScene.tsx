@@ -1,8 +1,9 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Canvas, useFrame, useThree, ThreeEvent } from '@react-three/fiber';
 import * as THREE from 'three';
 import { HouseShellSpec, InteriorWall, OutsideConditions, Room, Staircase, Tent, Item, PlantItem, MushroomItem, EquipmentItem, PersonItem, PropItem, Position3D } from '../../types/sim';
 import { ROLE_METADATA, isCropHarvestReady } from '../../utils/npcWorker';
+import { getItemPlacementIssue, getTentPlacementIssue, PendingPlacement, snapItemPlacement, snapTentPlacement } from '../../utils/spatial';
 import { tentWorldOrigin, itemWorldPosition, isCeilingMounted, Vec3 } from './coords';
 import { PlantModel } from './PlantModel';
 import { MushroomModel } from './MushroomModel';
@@ -63,6 +64,10 @@ interface GameSceneProps {
   // The item / tent picked with a left click; the wheel and middle-drag act on it until it is deselected
   selectedTarget?: HoverTarget | null;
   buildPreview?: BuildPreview | null;
+  /** A new tent or item being placed with the mouse: its ghost follows the pointer and takes every click. */
+  placing?: PendingPlacement | null;
+  /** `pos` is in the saved form: a tent's corner, or an item's centre within its room or tent. */
+  onPlace?: (pos: Position3D, issue: string | null) => void;
   floatingTexts: FloatingText[];
   playerRef: React.MutableRefObject<PlayerState>;
   /** Moves the cultivator one frame; called first thing in the player's frame callback. */
@@ -86,6 +91,97 @@ interface GameSceneProps {
   showTentStats: boolean; // live temp / RH / VPD / CO2 under each tent's name
   /** The camera started orbiting an object (its name), or went back to the cultivator (null). */
   onCameraFocusChange?: (name: string | null) => void;
+}
+
+const noop = () => {};
+
+/**
+ * Ghost of a tent or item being placed. An invisible catcher is always the nearest thing under the pointer,
+ * so the ghost follows the mouse over tents, gear and walls, and a click never selects what's behind it.
+ */
+function MousePlacer({ placing, room, onPlace }: { placing: PendingPlacement; room: Room; onPlace: (pos: Position3D, issue: string | null) => void }) {
+  const eventRaycaster = useThree(s => s.raycaster);
+  const meshRef = useRef<THREE.Mesh>(null);
+  const subject = placing.kind === 'tent' ? placing.tent : placing.item;
+  const dims = subject.dimensions;
+  const hostTent = placing.kind === 'item' && placing.tentId ? room.tents.find(t => t.id === placing.tentId) : undefined;
+  // World position of the container's corner; items in a tent are saved relative to it
+  const [ox, floorY, oz] = hostTent ? tentWorldOrigin(hostTent, room) : [0, 0, 0];
+
+  // World point under the pointer: the footprint's centre, so turning a tent spins it in place
+  const [center, setCenter] = useState(() => {
+    const p = subject.position ?? { x: 1, y: 1, z: 0 };
+    return placing.kind === 'tent' ? { x: p.x + dims.length / 2, z: p.y + dims.width / 2 } : { x: ox + p.x, z: oz + p.y };
+  });
+  const resolve = (x: number, z: number): { pos: Position3D; issue: string | null } => {
+    if (placing.kind === 'tent') {
+      const pos = snapTentPlacement(room, dims, x, z);
+      return { pos, issue: getTentPlacementIssue(room, dims, pos) };
+    }
+    const pos = snapItemPlacement(placing.item, hostTent ? hostTent.dimensions : room.dimensions, x - ox, z - oz);
+    return { pos, issue: getItemPlacementIssue(placing.item, pos, room, hostTent) };
+  };
+  const { pos, issue } = resolve(center.x, center.z);
+
+  const raycast = useCallback((raycaster: THREE.Raycaster, hits: THREE.Intersection[]) => {
+    // Pointer events only: the camera's occlusion scan must not see this
+    if (raycaster !== eventRaycaster || !meshRef.current) return;
+    const { origin, direction } = raycaster.ray;
+    // Where the pointer meets the floor; aiming at or above the horizon means "far that way"
+    const t = direction.y < -0.01 ? Math.min(400, (floorY - origin.y) / direction.y) : 400;
+    hits.push({ distance: 0, point: origin.clone().addScaledVector(direction, t), object: meshRef.current });
+  }, [eventRaycaster, floorY]);
+
+  const color = issue ? '#ef4444' : '#34d399';
+  // Footprint centre in the world
+  const cx = placing.kind === 'tent' ? pos.x + dims.length / 2 : ox + pos.x;
+  const cz = placing.kind === 'tent' ? pos.y + dims.width / 2 : oz + pos.y;
+  const baseY = floorY + pos.z;
+  // A plant's dimensions are its pot; the plant stands on top
+  const boxH = dims.height + (placing.kind === 'item' && placing.item.category === 'plant' ? (placing.item.heightInches || 0) / 12 : 0);
+
+  return (
+    <>
+      <mesh
+        ref={meshRef}
+        raycast={raycast}
+        onPointerMove={e => { e.stopPropagation(); setCenter({ x: e.point.x, z: e.point.z }); }}
+        onContextMenu={e => e.stopPropagation()}
+        onClick={e => {
+          e.stopPropagation();
+          if (e.delta > DRAG_CLICK_THRESHOLD_PX) return;
+          setCenter({ x: e.point.x, z: e.point.z });
+          const at = resolve(e.point.x, e.point.z);
+          onPlace(at.pos, at.issue);
+        }}
+      />
+      {placing.kind === 'tent'
+        ? <TentModel tent={placing.tent} origin={[pos.x, 0, pos.y]} highlighted={!issue} onClick={noop} onRightClick={noop} onHover={noop} />
+        : (
+          <group position={[cx, baseY, cz]}>
+            {placing.item.category === 'plant' ? <PlantModel plant={placing.item} />
+              : placing.item.category === 'mushroom' ? <MushroomModel shroom={placing.item} />
+              : placing.item.category === 'equipment' ? <EquipmentModel eq={placing.item} />
+              : <OccupantModel occ={placing.item} />}
+          </group>
+        )}
+      <mesh position={[cx, baseY + boxH / 2 + 0.02, cz]} raycast={noop}>
+        <boxGeometry args={[dims.length, boxH, dims.width]} />
+        <meshBasicMaterial color={color} transparent opacity={issue ? 0.35 : 0.18} depthWrite={false} />
+      </mesh>
+      {/* Footprint on the floor, plus a drop line for anything that hangs */}
+      <mesh position={[cx, floorY + 0.03, cz]} rotation={[-Math.PI / 2, 0, 0]} raycast={noop}>
+        <planeGeometry args={[dims.length, dims.width]} />
+        <meshBasicMaterial color={color} transparent opacity={0.45} depthWrite={false} />
+      </mesh>
+      {pos.z > 0.5 && (
+        <mesh position={[cx, floorY + pos.z / 2, cz]} raycast={noop}>
+          <cylinderGeometry args={[0.02, 0.02, pos.z, 6]} />
+          <meshBasicMaterial color={color} transparent opacity={0.7} />
+        </mesh>
+      )}
+    </>
+  );
 }
 
 /** Camera focus for a hovered / selected item or tent, from live room data (null for doors). */
@@ -234,20 +330,29 @@ function ItemNode({
     : [room.dimensions.length / 2, room.dimensions.width / 2];
   const faceYaw = Math.atan2(containerCenter[0] - position[0], containerCenter[1] - position[2]);
 
+  // House walls don't take clicks, so from indoors the pointer would reach yard props behind them
+  const behindHouseWall = (e: ThreeEvent<MouseEvent | PointerEvent>) => {
+    if (item.category !== 'prop' || room.environmentType === 'outdoor_garden' || room.environmentType === 'greenhouse') return false;
+    const { length: L, width: W, height: H } = room.dimensions;
+    const inside = (x: number, z: number) => x >= 0 && x <= L && z >= 0 && z <= W;
+    const eye = e.ray.origin;
+    return inside(eye.x, eye.z) && eye.y <= H && !inside(position[0], position[2]);
+  };
+
   const handlers = {
     onClick: (e: ThreeEvent<MouseEvent>) => {
-      if (e.delta > DRAG_CLICK_THRESHOLD_PX) return;
+      if (e.delta > DRAG_CLICK_THRESHOLD_PX || behindHouseWall(e)) return;
       e.stopPropagation();
       onClickItem(item, tent?.id, position, [e.point.x, e.point.y, e.point.z]);
     },
     // Right click (not a camera orbit drag) opens the properties panel
     onContextMenu: (e: ThreeEvent<MouseEvent>) => {
       e.nativeEvent.preventDefault();
-      if (e.delta > DRAG_CLICK_THRESHOLD_PX) return;
+      if (e.delta > DRAG_CLICK_THRESHOLD_PX || behindHouseWall(e)) return;
       e.stopPropagation();
       onRightClickItem(item, tent?.id);
     },
-    onPointerOver: (e: ThreeEvent<PointerEvent>) => { e.stopPropagation(); onHover({ kind: 'item', item, tentId: tent?.id }); },
+    onPointerOver: (e: ThreeEvent<PointerEvent>) => { if (behindHouseWall(e)) return; e.stopPropagation(); onHover({ kind: 'item', item, tentId: tent?.id }); },
     onPointerOut: () => onHover(null)
   };
 
@@ -983,6 +1088,14 @@ function SceneContent(props: GameSceneProps & { labels: WorldLabel[]; labelRegis
         <group position={[buildPreview.prop.position?.x ?? 0, buildPreview.prop.position?.z ?? 0, buildPreview.prop.position?.y ?? 0]}>
           <PropModel prop={buildPreview.prop} biome={biome} daylight={daylight} isPreview />
         </group>
+      )}
+      {props.placing && props.onPlace && (
+        <MousePlacer
+          key={props.placing.kind === 'tent' ? props.placing.tent.id : props.placing.item.id}
+          placing={props.placing}
+          room={room}
+          onPlace={props.onPlace}
+        />
       )}
       {room.tents.map(tent => (
         <group key={tent.id}>

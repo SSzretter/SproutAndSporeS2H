@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { calculateVPD } from '../../utils/physics';
 import { 
   SimulationState, 
   Room, 
@@ -65,7 +66,7 @@ import { ItemInspector } from '../ItemInspector';
 import { broadcastSimulationState } from '../../utils/syncChannel';
 import { getCropIssues } from '../../utils/cropIssues';
 import { isPlantHarvestable } from '../../utils/plantLifecycle';
-import { syncRoomRacks } from '../../utils/spatial';
+import { PendingPlacement, syncRoomRacks } from '../../utils/spatial';
 import { getRackSlotCode, getRackTrayAt, isGrowRack, mistRackTray } from '../../utils/growRacks';
 import { getEquipmentActivity } from '../../utils/equipmentStatus';
 import { migrateEquipmentLinks, getReservoirLiters, getReservoirLevelL, isReservoirEmpty, refillReservoir, getBucketCapacityL, getBucketLevelL, isBucketFull, emptyBucket } from '../../utils/equipmentLinks';
@@ -126,6 +127,11 @@ interface GameWorldProps {
   state: SimulationState;
   onUpdateState: (updater: (prev: SimulationState) => SimulationState) => void;
   onOpenAddItem: (tentId?: string, rackId?: string) => void;
+  /** A tent or item picked in the Add dialog, waiting for a spot to be clicked. */
+  pendingPlacement?: PendingPlacement | null;
+  /** Adds it. `exact`: at its current position (it was clicked into place), else wherever there's room. */
+  onPlacePending?: (placement: PendingPlacement, exact: boolean) => void;
+  onCancelPending?: () => void;
   onOpenAddRoom: (sourceWall?: WallSide) => void;
   onOpenHarvestModal: () => void;
   onOpenCloudSimulations?: () => void;
@@ -151,6 +157,9 @@ export const GameWorld: React.FC<GameWorldProps> = ({
   state,
   onUpdateState,
   onOpenAddItem,
+  pendingPlacement,
+  onPlacePending,
+  onCancelPending,
   onOpenAddRoom,
   onOpenHarvestModal,
   onOpenCloudSimulations,
@@ -571,6 +580,70 @@ export const GameWorld: React.FC<GameWorldProps> = ({
       playerRoomIdRef.current = targetRoom.id;
       lastDoorTravelTimeRef.current = Date.now();
     }
+  };
+
+  // Placing a new tent or item with the mouse: Q turns a tent, Esc or right-click cancels
+  const [tentTurned, setTentTurned] = useState(false);
+  const placing: PendingPlacement | null = !pendingPlacement ? null
+    : pendingPlacement.kind === 'tent' && tentTurned ? {
+        kind: 'tent',
+        tent: {
+          ...pendingPlacement.tent,
+          dimensions: { ...pendingPlacement.tent.dimensions, length: pendingPlacement.tent.dimensions.width, width: pendingPlacement.tent.dimensions.length }
+        }
+      }
+    : pendingPlacement;
+  const placingSubject = !placing ? null : placing.kind === 'tent' ? placing.tent : placing.item;
+  const placingHost = placing?.kind === 'item' && placing.tentId ? currentRoom.tents.find(t => t.id === placing.tentId) : undefined;
+  const placingId = placingSubject?.id;
+  const cancelPendingRef = useRef(onCancelPending);
+  cancelPendingRef.current = onCancelPending;
+  useEffect(() => {
+    if (!placingId) return;
+    setTentTurned(false);
+    setHoverTarget(null);
+    setSelection(null);
+    // Capture phase: these keys mean something else in the main key handler
+    const onKey = (e: KeyboardEvent) => {
+      if (['INPUT', 'TEXTAREA', 'SELECT'].includes((e.target as HTMLElement).tagName)) return;
+      if (e.key === 'Escape') cancelPendingRef.current?.();
+      else if (e.key.toLowerCase() === 'q') setTentTurned(prev => !prev);
+      else return;
+      e.stopImmediatePropagation();
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [placingId]);
+
+  // Walking away from (or deleting) the tent an item was meant for ends the placement
+  const placingHostMissing = placing?.kind === 'item' && !!placing.tentId && !placingHost;
+  useEffect(() => {
+    if (placingHostMissing) cancelPendingRef.current?.();
+  }, [placingHostMissing]);
+
+  const handlePlace = (pos: Position3D, issue: string | null) => {
+    if (!placing) return;
+    if (issue) {
+      const [ox, , oz] = placingHost ? tentWorldOrigin(placingHost, currentRoom) : [0, 0, 0];
+      const half = placing.kind === 'tent' ? placing.tent.dimensions : { length: 0, width: 0 };
+      addFloatingText(`🚫 ${issue}`, ox + pos.x + half.length / 2, oz + pos.y + half.width / 2, '#fbbf24');
+      return;
+    }
+    soundEffects.playClick();
+    if (placing.kind === 'item') {
+      onPlacePending?.({ ...placing, item: { ...placing.item, position: pos } }, true);
+      return;
+    }
+    // It may have been carried to another room since it was picked
+    const { tempF, tempC, rh, co2Ppm } = currentRoom.climate;
+    onPlacePending?.({
+      kind: 'tent',
+      tent: {
+        ...placing.tent,
+        position: pos,
+        climate: { ...placing.tent.climate, tempF, tempC, rh, co2Ppm: co2Ppm || 420, vpdKpa: calculateVPD(tempF, rh, 0) }
+      }
+    }, true);
   };
 
   // Keyboard navigation (WASD / Arrows + Hotkeys 1-6 + E / Space)
@@ -1323,7 +1396,7 @@ export const GameWorld: React.FC<GameWorldProps> = ({
   };
 
   const buildPreview: BuildPreview | null = (() => {
-    if (activeTool !== 'build') return null;
+    if (activeTool !== 'build' || placing) return null;
     if (buildSubTool === 'door') {
       if (hoverFloorPt) {
         const perimSnap = doorWallAt(hoverFloorPt.x, hoverFloorPt.y);
@@ -2338,12 +2411,16 @@ export const GameWorld: React.FC<GameWorldProps> = ({
           }
         }}
         onContextMenu={e => {
-          if (activeTool !== 'build') return;
+          if (activeTool !== 'build' && !placing) return;
           const down = rightDownRef.current;
           rightDownRef.current = null;
           if (down && Math.hypot(e.clientX - down.x, e.clientY - down.y) > 5) return;
           e.preventDefault();
           soundEffects.playClick();
+          if (placing) {
+            onCancelPending?.();
+            return;
+          }
           if (wallStart) {
             setWallStart(null);
             return;
@@ -2363,6 +2440,8 @@ export const GameWorld: React.FC<GameWorldProps> = ({
           hoverTarget={hoverTarget}
           selectedTarget={selectedTarget}
           buildPreview={buildPreview}
+          placing={placing}
+          onPlace={handlePlace}
           floatingTexts={floatingTexts}
           playerRef={playerRef}
           moveStepRef={moveStepRef}
@@ -2385,6 +2464,36 @@ export const GameWorld: React.FC<GameWorldProps> = ({
           showTentStats={showTentStats}
           onCameraFocusChange={setCameraFocusName}
         />
+
+        {/* Placing a new tent or item */}
+        {placing && placingSubject && (
+          <div className="absolute top-4 left-1/2 -translate-x-1/2 z-30 flex items-center gap-3 px-4 py-2 rounded-xl bg-zinc-900/95 border border-emerald-500/50 shadow-2xl text-xs text-zinc-200 max-w-[92vw]">
+            <span>
+              <b className="text-emerald-300">Placing {placingSubject.name}</b>
+              {placing.kind === 'tent'
+                ? ` (${placingSubject.dimensions.length}′ × ${placingSubject.dimensions.width}′) · Click to place · Q: turn`
+                : ` in ${placingHost ? placingHost.name : currentRoom.name} · Click to place`}
+              {' · Esc / right-click: cancel'}
+            </span>
+            {placing.kind === 'item' && (
+              <button
+                type="button"
+                onClick={() => { soundEffects.playClick(); onPlacePending?.(placing, false); }}
+                className="px-2 py-1 rounded-lg bg-emerald-950 hover:bg-emerald-900 text-emerald-300 font-semibold whitespace-nowrap"
+                title="Put it wherever there is room"
+              >
+                Auto-place
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => onCancelPending?.()}
+              className="px-2 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 font-semibold"
+            >
+              Cancel
+            </button>
+          </div>
+        )}
 
         {/* Hover Tooltip Overlay */}
         {hoverTitle && (
