@@ -19,7 +19,7 @@ Each piece of equipment gets a status LED from `getEquipmentActivity`.
   - the nutrient reservoir (a tote);
   - the inline exhaust fan (duct fan housing plus collars);
   - grow lights by name: `growLightStyle` picks fluorescent strips for T5/T8/fluorescent, a pendant lamp for HPS/CMH/MH, else the procedural LED panel;
-  - in indoor rooms, a breaker panel and caged work light (`RoomFixtures`), placed to avoid doors;
+  - the breaker panel and caged work light props (`IndoorFixtureModels.tsx`);
   - a roll-up shutter for the outside door of a garage, workshop or shed.
 - **Fallback:** wrap every use in `<AssetSlot fallback={…}>`. The procedural model shows while the model loads and if it fails to.
 - **Materials:** pass `glow` or `metalness` to `Part` for per-instance materials; bare metal reads as black in dark rooms.
@@ -83,10 +83,14 @@ The camera is `FollowCamera` (`FollowCamera.tsx`, tuning in `FOLLOW_CAM`), an ov
 `PlantSprites.ts` 2D drawings remain only for `PlantVisualizerModal`.
 
 **Lighting and shadows** (`SceneFx.tsx`, wired in `SceneLighting`):
+- **Only real sources light an indoor room** (`SceneLighting`): room light props, grow lights, windows and open outside doors. `indoorLight` (lamp output over floor area) scales every fill indoors: hemisphere, ambient, environment and `KeyLight`. Never add a constant indoor fill beyond the faint floor that keeps a dark room navigable.
+- **Lamps ignore walls** (point and spot lights here cast no shadows), so an indoor room lights only the props on the viewer's side (`isPropInsideRoom`). Outside light enters through `OpeningLight`: one per window prop on an outside wall, and per exterior door while it is open.
 - `SceneEnvironment` is image-based lighting from a procedural drei `<Environment>` (Lightformers, rendered locally, no HDRI download). It re-bakes only when the daylight level changes.
 - `KeyLight` (directional) and one `GrowLightSpot` per grow light (max 4) cast shadows. The Canvas uses `shadows="percentage"`: three r186 removed PCFSoftShadowMap.
 - `ShadowManager` renders shadow maps on demand (`autoUpdate = false`). Every 100 ms it scans the scene to flag casters under an `isItem` or `castsShadow` (`CASTS_SHADOW_USER_DATA`) ancestor, and each frame it checks those cached casters' matrices so moving characters get smooth shadows while idle scenes stay free. Wrap new non-item models in a `CASTS_SHADOW_USER_DATA` group if they should cast.
 - `ContactShadowDecal` is one baked canvas texture on the floor (soft blobs under floor items and tents, wall-base darkening). It re-bakes when the layout changes.
+
+**Room fixtures are items:** ceiling lights, work lights, breaker panels and windows are `PropItem`s (`PROP_CATALOG` in `utils/outdoorProps.ts`, models in `IndoorFixtureModels.tsx`). `GameWorld` seeds them once per indoor room (`generateDefaultIndoorFixtures`, flag `indoorFixturesInitialized`), so deleted ones stay gone. Don't hard-draw decor in `RoomModel`; add a prop type. `mountStyle: 'ceiling'` props snap under the ceiling (`snapPropToCeiling`), `'wall'` props to a wall; neither blocks placing or NPC paths. Room lights are on or off, never dusk-to-dawn.
 
 **Build mode** (`GameWorld.tsx`, key 6; Escape leaves it):
 - Doors need a wall: a click within `DOOR_WALL_SNAP_FT` of a room or greenhouse perimeter wall, or on an interior wall. Outdoor gardens take none.

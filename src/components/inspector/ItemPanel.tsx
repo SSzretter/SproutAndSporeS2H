@@ -746,8 +746,26 @@ export const ItemPanel: React.FC<ItemSectionProps> = (props) => {
               )}
             </div>
 
+            {spec.mountStyle === 'wall' && !spec.isLight && (
+              <label className="block space-y-1 text-xs">
+                <span className="text-zinc-400 font-medium flex justify-between">
+                  <span>Mounting Height (centre)</span>
+                  <span className="font-mono text-zinc-200">{(prop.position?.z ?? 0).toFixed(1)} ft</span>
+                </span>
+                <input
+                  type="range"
+                  min={0}
+                  max={room.dimensions.height}
+                  step={0.1}
+                  value={prop.position?.z ?? 0}
+                  onChange={e => onUpdateItem({ ...prop, position: { ...(prop.position || { x: 0, y: 0 }), z: Number(e.target.value) } }, selectedParentTentId)}
+                  className="w-full accent-emerald-500"
+                />
+              </label>
+            )}
+
             {spec.isLight && (() => {
-              const lightMode: OutdoorLightMode = prop.lightMode ?? 'auto';
+              const lightMode: OutdoorLightMode = spec.isRoomLight ? (prop.lightMode === 'off' ? 'off' : 'on') : prop.lightMode ?? 'auto';
               const lightColor = prop.lightColor ?? spec.defaultLightColor ?? '#ffd28a';
               const lightIntensity = prop.lightIntensity ?? spec.defaultLightIntensity ?? 1.0;
               const daylight = getDaylightFromSimTime(simTime ?? Date.now());
@@ -758,7 +776,7 @@ export const ItemPanel: React.FC<ItemSectionProps> = (props) => {
               return (
                 <div className="rounded-xl bg-zinc-900/70 border border-zinc-800 p-3.5 space-y-3.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs font-bold text-amber-200">Outdoor Lighting Controls</span>
+                    <span className="text-xs font-bold text-amber-200">{spec.isRoomLight ? 'Room Light Controls' : 'Outdoor Lighting Controls'}</span>
                     <span className={`text-[11px] font-mono px-2 py-0.5 rounded border ${
                       isCurrentlyLit
                         ? 'bg-amber-950/60 border-amber-700/60 text-amber-300'
@@ -768,13 +786,13 @@ export const ItemPanel: React.FC<ItemSectionProps> = (props) => {
                     </span>
                   </div>
 
-                  {/* Mode Toggle: Auto (Dusk-to-Dawn) / On / Off */}
-                  <div className="grid grid-cols-3 gap-1.5">
+                  {/* Mode Toggle: Auto (Dusk-to-Dawn, yard lights only) / On / Off */}
+                  <div className={`grid ${spec.isRoomLight ? 'grid-cols-2' : 'grid-cols-3'} gap-1.5`}>
                     {([
                       { id: 'auto', label: 'Auto (Dusk–Dawn)' },
                       { id: 'on', label: 'On' },
                       { id: 'off', label: 'Off' },
-                    ] as const).map(opt => (
+                    ] as const).filter(opt => !spec.isRoomLight || opt.id !== 'auto').map(opt => (
                       <button
                         key={opt.id}
                         type="button"
@@ -847,8 +865,8 @@ export const ItemPanel: React.FC<ItemSectionProps> = (props) => {
                         <input
                           type="range"
                           min={0}
-                          max={Math.max(12, Math.round(room.dimensions.height + 6))}
-                          step={0.2}
+                          max={spec.mountStyle === 'ceiling' ? Math.max(0, room.dimensions.height - prop.dimensions.height) : Math.max(12, Math.round(room.dimensions.height + 6))}
+                          step={spec.mountStyle === 'ceiling' ? 0.05 : 0.2}
                           value={mountZ}
                           onChange={e => {
                             const nextZ = Number(e.target.value);

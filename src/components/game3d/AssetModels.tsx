@@ -206,8 +206,8 @@ export function BreakerPanel() {
 }
 
 /** Caged utility light hanging from the ceiling at true scale; origin at the ceiling mount. */
-export function CagedWorkLight({ lit }: { lit: boolean }) {
-  return <Part src={ASSET_URLS.cagedLight} node="caged_hanging_light" fit={{ scale: M_TO_FT }} anchor="top" glow={lit ? 1.6 : 0} />;
+export function CagedWorkLight({ glow }: { glow: number }) {
+  return <Part src={ASSET_URLS.cagedLight} node="caged_hanging_light" fit={{ scale: M_TO_FT }} anchor="top" glow={glow} />;
 }
 
 /** Roll-up shutter filling a `width` × `height` opening; origin at the bottom centre of the curtain, roll box toward +Z. */

@@ -29,15 +29,16 @@ const BIOME_DAY_SKY: Record<ClimateBiome, string> = {
   urban_metro: '#bfdbfe'
 };
 
-export function SceneEnvironment({ exposed, daylight, biome = 'temperate_forest' }: { exposed: boolean; daylight: number; biome?: ClimateBiome }) {
+/** `indoorLight` (0-1) is how well the room's own lights cover it: indoors nothing else feeds the reflections. */
+export function SceneEnvironment({ exposed, daylight, indoorLight, biome = 'temperate_forest' }: { exposed: boolean; daylight: number; indoorLight: number; biome?: ClimateBiome }) {
   // Re-render the environment only when the light changes noticeably (it is drawn once per key)
-  const level = Math.round(daylight * 10) / 10;
+  const level = Math.round((exposed ? daylight : indoorLight) * 10) / 10;
   const dayTint = BIOME_DAY_SKY[biome] || '#bae6fd';
   const skyColor = exposed
     ? new THREE.Color('#1e293b').lerp(new THREE.Color(dayTint), level)
     : new THREE.Color('#1f2430').lerp(new THREE.Color('#3b4252'), level * 0.45);
   return (
-    <Environment key={`${exposed}-${level}-${biome}`} resolution={128} frames={1} environmentIntensity={exposed ? 0.35 + level * 0.5 : 0.55}>
+    <Environment key={`${exposed}-${level}-${biome}`} resolution={128} frames={1} environmentIntensity={exposed ? 0.35 + level * 0.5 : 0.02 + level * 0.5}>
       {/* The surroundings: a dim room (indoors) or the sky (outdoors) */}
       <mesh scale={[100, 100, 100]}>
         <sphereGeometry args={[1, 32, 16]} />
@@ -66,6 +67,7 @@ export function SceneEnvironment({ exposed, daylight, biome = 'temperate_forest'
 
 function hasFlaggedAncestor(o: THREE.Object3D): boolean {
   for (let p: THREE.Object3D | null = o; p; p = p.parent) {
+    if (p.userData.noShadow) return false; // a lamp must not shade what it lights
     if (p.userData.isItem || p.userData.castsShadow) return true;
   }
   return false;
@@ -182,8 +184,11 @@ export function GrowLightSpot({ position }: { position: [number, number, number]
   );
 }
 
-/** The room's main shadow-casting light: daylight outdoors, near-vertical ceiling fixtures indoors. */
-export function KeyLight({ room, exposed, daylight }: { room: Room; exposed: boolean; daylight: number }) {
+/**
+ * The main shadow-casting light: daylight outdoors; indoors the combined downlight of the room's own fixtures
+ * (point lights cast no shadows), so it is off when they are.
+ */
+export function KeyLight({ room, exposed, daylight, indoorLight }: { room: Room; exposed: boolean; daylight: number; indoorLight: number }) {
   const ref = useRef<THREE.DirectionalLight>(null);
   const { length: L, width: W, height: H } = room.dimensions;
   useLightTarget(ref, [L / 2, 0, W / 2]);
@@ -195,7 +200,7 @@ export function KeyLight({ room, exposed, daylight }: { room: Room; exposed: boo
     <directionalLight
       ref={ref}
       position={position}
-      intensity={exposed ? 0.2 + daylight * 1.8 : 0.85}
+      intensity={exposed ? 0.2 + daylight * 1.8 : indoorLight * 0.6}
       color={exposed ? (daylight > 0.3 ? '#fff7e6' : '#fbbf24') : '#f4f4f5'}
       castShadow
       shadow-mapSize={[2048, 2048]}

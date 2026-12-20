@@ -1,3 +1,4 @@
+import { isCeilingMountedProp, isWallMountedProp } from '../../utils/outdoorProps';
 import React, { useEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
@@ -245,6 +246,7 @@ export function NpcAgent({ person, room, tent, home, initialYaw, ring, playerRef
     const container = tent ? tent.items : r.items;
     for (const i of container) {
       if (i.category === 'person' || i.category === 'pet') continue;
+      if (i.category === 'prop' && (isWallMountedProp(i.propType) || isCeilingMountedProp(i.propType))) continue; // off the floor
       if (i.category === 'equipment' && (isCeilingMounted(i, tent ? tent.dimensions.height : r.dimensions.height) || i.type === 'heat_mat')) continue;
       const [x, , z] = itemWorldPosition(i, r, tent);
       const hl = i.dimensions.length / 2 + 0.35;

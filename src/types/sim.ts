@@ -491,7 +491,11 @@ export type PropType =
   | 'fence_segment'
   | 'lamp_post'
   | 'wall_sconce'
-  | 'floodlight';
+  | 'floodlight'
+  | 'ceiling_light'
+  | 'work_light'
+  | 'breaker_panel'
+  | 'window';
 
 export type OutdoorLightMode = 'auto' | 'on' | 'off';
 
@@ -625,6 +629,7 @@ export interface Room {
   activeInterlocks?: string[];
   energy?: RoomEnergyMeter; // Electricity used by the room's equipment (tents included); utils/energy.ts
   outdoorPropsInitialized?: boolean; // True once default fences/trees/props have been seeded as editable items
+  indoorFixturesInitialized?: boolean; // True once an indoor room's default lights, breaker panel and basement windows have been seeded as items
 }
 
 export type EnergyCategory = 'lighting' | 'climate' | 'humidity' | 'airflow' | 'water' | 'heat_mats' | 'other';

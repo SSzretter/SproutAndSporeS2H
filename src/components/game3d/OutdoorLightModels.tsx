@@ -1,5 +1,6 @@
 import React from 'react';
 import * as THREE from 'three';
+import { useFrame } from '@react-three/fiber';
 import { PropItem } from '../../types/sim';
 import { getEffectiveOutdoorLightOutput, PROP_CATALOG } from '../../utils/outdoorProps';
 
@@ -280,6 +281,43 @@ function FloodlightSpotEmitter({
   );
 }
 
+const OPENING_THROW_FT = 22;
+
+/**
+ * Outside light coming in through one opening (a window, or an outside door while the cultivator stands close
+ * enough for it to be open). The light stays mounted and only its intensity changes: adding or removing lights
+ * recompiles every material.
+ */
+export function OpeningLight({ position, inward, strength, color, openFor }: {
+  position: [number, number, number];
+  /** Unit vector into the room (x, z). */
+  inward: [number, number];
+  strength: number;
+  color: string;
+  /** Scales the light each frame, 0 shut to 1 open. */
+  openFor?: () => number;
+}) {
+  const light = React.useRef<THREE.SpotLight>(null);
+  const target = React.useMemo(() => new THREE.Object3D(), []);
+  const [x, , z] = position;
+  const [ix, iz] = inward;
+  React.useEffect(() => {
+    target.position.set(x + ix * 8, 0, z + iz * 8);
+    target.updateMatrixWorld();
+  }, [target, x, z, ix, iz]);
+  useFrame((_, dt) => {
+    if (!light.current) return;
+    const goal = strength * (openFor ? openFor() : 1);
+    light.current.intensity += (goal - light.current.intensity) * (1 - Math.exp(-8 * Math.min(dt, 0.1)));
+  });
+  return (
+    <>
+      <primitive object={target} />
+      <spotLight ref={light} position={position} target={target} color={color} intensity={0} distance={OPENING_THROW_FT} angle={1.1} penumbra={0.9} decay={1.4} />
+    </>
+  );
+}
+
 /**
  * Emits real dynamic GPU illumination for up to 8 nearest active outdoor light fixtures
  * (prioritizing any currently selected fixture). Uses physical decay=2 and no per-light
@@ -342,6 +380,19 @@ export function OutdoorLightPoolRig({
               intensity={output * 16}
               distance={22}
               decay={2}
+            />
+          );
+        }
+
+        if (prop.propType === 'ceiling_light' || prop.propType === 'work_light') {
+          return (
+            <pointLight
+              key={`ol-${prop.id}`}
+              position={[px, pz + prop.dimensions.height * (1 - s) - 0.35, py]}
+              color={color}
+              intensity={output * 40}
+              distance={34}
+              decay={1.6}
             />
           );
         }

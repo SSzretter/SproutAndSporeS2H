@@ -44,8 +44,11 @@ import {
   PROP_CATALOG,
   PROP_LIST,
   createPropItem,
+  generateDefaultIndoorFixtures,
   generateDefaultOutdoorPropsForRoom,
+  isCeilingMountedProp,
   isWallMountedProp,
+  snapPropToCeiling,
   snapPropToExteriorWall
 } from '../../utils/outdoorProps';
 import {
@@ -510,6 +513,26 @@ export const GameWorld: React.FC<GameWorldProps> = ({
       return { ...prev, rooms: nextRooms, room: nextActive };
     });
   }, [currentRoom.id, currentRoom.outdoorPropsInitialized]);
+
+  // Same for an indoor room's lights, breaker panel and basement windows. Once only: what the player removes stays gone.
+  useEffect(() => {
+    if (currentRoom.indoorFixturesInitialized || (currentRoom.environmentType && currentRoom.environmentType !== 'indoor')) return;
+    const fixtures = generateDefaultIndoorFixtures(currentRoom, resolveRoomDoorways(currentRoom, allRooms));
+    onUpdateState(prev => {
+      const rooms = prev.rooms && prev.rooms.length > 0 ? prev.rooms : [prev.room];
+      const target = rooms.find(r => r.id === currentRoom.id);
+      if (!target || target.indoorFixturesInitialized) return prev;
+      const existingIds = new Set(target.items.map(i => i.id));
+      const updatedRoom: Room = {
+        ...target,
+        indoorFixturesInitialized: true,
+        items: [...target.items, ...fixtures.filter(f => !existingIds.has(f.id))]
+      };
+      const nextRooms = rooms.map(r => (r.id === currentRoom.id ? updatedRoom : r));
+      const nextActive = nextRooms.find(r => r.id === (prev.activeRoomId || prev.room.id)) || nextRooms[0];
+      return { ...prev, rooms: nextRooms, room: nextActive };
+    });
+  }, [currentRoom.id, currentRoom.indoorFixturesInitialized, currentRoom.environmentType]);
 
   // If the active room changed outside door travel (e.g. switching owned houses on the World Map),
   // move the cultivator neatly inside the new room.
@@ -1285,13 +1308,15 @@ export const GameWorld: React.FC<GameWorldProps> = ({
     itemId: string,
     tentId: string | undefined,
     newPos: Position3D,
-    label?: string
+    label?: string,
+    rotationDeg?: number
   ) => {
     lastAdjustActionTimeRef.current = Date.now();
     onUpdateState(prev => {
       const next = updateCropInSimulation(prev, itemId, tentId, (item) => ({
         ...item,
-        position: newPos
+        position: newPos,
+        ...(rotationDeg !== undefined ? { rotationDeg } : {})
       }));
       broadcastSimulationState(next);
       return next;
@@ -1475,6 +1500,11 @@ export const GameWorld: React.FC<GameWorldProps> = ({
             rotationDeg: snapped.rotationDeg,
           })
         };
+      }
+      if (isCeilingMountedProp(selectedPropType)) {
+        const at = snapPropToCeiling(hoverFloorPt.x, hoverFloorPt.y, currentRoom, selectedPropType, propRotationDeg);
+        if (!at) return null;
+        return { kind: 'prop', prop: createPropItem(selectedPropType, at.x, at.y, { id: 'preview-prop', z: at.z, rotationDeg: propRotationDeg }) };
       }
       const px = Math.round(hoverFloorPt.x * 2) / 2;
       const py = Math.round(hoverFloorPt.y * 2) / 2;
@@ -1938,9 +1968,15 @@ export const GameWorld: React.FC<GameWorldProps> = ({
           return;
         }
 
-        const px = Math.round(x * 2) / 2;
-        const py = Math.round(y * 2) / 2;
-        const newProp = createPropItem(selectedPropType, px, py, { z: 0, rotationDeg: propRotationDeg });
+        const onCeiling = isCeilingMountedProp(selectedPropType);
+        const ceilingSpot = onCeiling ? snapPropToCeiling(x, y, currentRoom, selectedPropType, propRotationDeg) : null;
+        if (onCeiling && !ceilingSpot) {
+          addFloatingText(`${label} needs a ceiling: place it inside a room`, x, y, '#fbbf24');
+          return;
+        }
+        const px = ceilingSpot ? ceilingSpot.x : Math.round(x * 2) / 2;
+        const py = ceilingSpot ? ceilingSpot.y : Math.round(y * 2) / 2;
+        const newProp = createPropItem(selectedPropType, px, py, { z: ceilingSpot ? ceilingSpot.z : 0, rotationDeg: propRotationDeg });
         soundEffects.playClick();
         onUpdateState(prev => {
           const rooms = prev.rooms && prev.rooms.length > 0 ? prev.rooms : [prev.room];
@@ -2735,7 +2771,7 @@ export const GameWorld: React.FC<GameWorldProps> = ({
               className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold transition-colors ${
                 buildSubTool === 'prop' ? 'bg-emerald-600 text-white' : 'bg-zinc-850 text-zinc-300 hover:bg-zinc-800'
               }`}
-              title="Place editable outdoor lights, fences, posts, hoses, trees, shrubs, boulders, planters, and sprinklers"
+              title="Place room lights, windows, breaker panels, outdoor lights, fences, posts, hoses, trees, shrubs, boulders, planters, and sprinklers"
             >
               <Sparkles className="w-3.5 h-3.5" />
               <span>Props</span>

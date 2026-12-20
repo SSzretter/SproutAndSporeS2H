@@ -4,6 +4,7 @@ import {
   createRackTiers, getInsertCellDimensions, getInsertCellVolumeGallons, getRackDimensions, getRackSlotPosition,
   getRackTiers, GROW_RACK_PRESETS, isGrowRack, isRackedPlant, isValidRackSlot, rackSlotKey, TRAY_INSERTS
 } from './growRacks';
+import { isCeilingMountedProp, isWallMountedProp } from './outdoorProps';
 import { getNutrientCapacityL, getReservoirDimensions, isNutrientReservoir } from './nutrientReservoirs';
 
 /**
@@ -430,8 +431,11 @@ const PLACEMENT_GAP_FT = 0.1;
 // Resolution of the free-space search grid
 const PLACEMENT_STEP_FT = 0.25;
 
+/** Wall and ceiling fixtures (room lights, breaker panel, windows) are flush and never take up placing space. */
+const isMountedFixture = (item: Item) => item.category === 'prop' && (isWallMountedProp(item.propType) || isCeilingMountedProp(item.propType));
+
 function itemBox(item: Item): OccupiedBox | null {
-  if (!item.position) return null;
+  if (!item.position || isMountedFixture(item)) return null;
   return { x: item.position.x, y: item.position.y, z: item.position.z || 0, ...item.dimensions };
 }
 
@@ -619,7 +623,7 @@ export function getItemPlacementIssue(item: Item, pos: Position3D, room: Room, t
 
   const existing = tent ? tent.items : room.items;
   for (const other of existing) {
-    if (other.category === 'person' || other.category === 'pet' || !other.position) continue;
+    if (other.category === 'person' || other.category === 'pet' || !other.position || isMountedFixture(other)) continue;
     if (isRackedPlant(other) || getAttachedPosition(other, existing, tent)) continue;
     if (hits(other.position.x, other.position.y, other.position.z || 0, other.dimensions)) return `Overlaps ${other.name}`;
   }

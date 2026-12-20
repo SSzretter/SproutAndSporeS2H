@@ -11,9 +11,10 @@ export interface PropSpec {
   defaultScale: number;
   defaultColor?: string;
   supportsColor?: boolean;
-  mountStyle?: 'ground' | 'wall';
+  mountStyle?: 'ground' | 'wall' | 'ceiling';
   defaultMountHeightFt?: number;
   isLight?: boolean;
+  isRoomLight?: boolean; // Indoor fixture: simply on or off, never dusk-to-dawn
   defaultLightColor?: string;
   defaultLightIntensity?: number;
 }
@@ -149,6 +150,56 @@ export const PROP_CATALOG: Record<PropType, PropSpec> = {
     defaultLightColor: '#fff3d6',
     defaultLightIntensity: 1.25,
   },
+  ceiling_light: {
+    type: 'ceiling_light',
+    label: 'Ceiling Light',
+    icon: '💡',
+    description: 'Flush LED room light (hangs from the ceiling)',
+    dimensions: { length: 4.0, width: 0.9, height: 0.3 },
+    defaultScale: 1,
+    defaultColor: '#e4e4e7',
+    supportsColor: true,
+    mountStyle: 'ceiling',
+    isLight: true,
+    isRoomLight: true,
+    defaultLightColor: '#fff0d4',
+    defaultLightIntensity: 1.0,
+  },
+  work_light: {
+    type: 'work_light',
+    label: 'Caged Work Light',
+    icon: '🔦',
+    description: 'Hanging utility light in a wire cage (hangs from the ceiling)',
+    dimensions: { length: 3.8, width: 1.05, height: 2.45 },
+    defaultScale: 1,
+    mountStyle: 'ceiling',
+    isLight: true,
+    isRoomLight: true,
+    defaultLightColor: '#fff0d4',
+    defaultLightIntensity: 0.7,
+  },
+  breaker_panel: {
+    type: 'breaker_panel',
+    label: 'Breaker Panel',
+    icon: '🔌',
+    description: 'Electrical breaker box (snaps flush to walls)',
+    dimensions: { length: 1.5, width: 1.3, height: 1.7 },
+    defaultScale: 1,
+    mountStyle: 'wall',
+    defaultMountHeightFt: 4.6,
+  },
+  window: {
+    type: 'window',
+    label: 'Window',
+    icon: '🪟',
+    description: 'Wall window that lets daylight (and nearby yard lights) into the room',
+    dimensions: { length: 3.2, width: 0.3, height: 3.4 },
+    defaultScale: 1,
+    defaultColor: '#e4e4e7',
+    supportsColor: true,
+    mountStyle: 'wall',
+    defaultMountHeightFt: 5,
+  },
 };
 
 export const PROP_LIST: PropSpec[] = Object.values(PROP_CATALOG);
@@ -192,7 +243,7 @@ export function createPropItem(
     seed: opts?.seed,
     ...(spec.isLight
       ? {
-          lightMode: 'auto' as const,
+          lightMode: spec.isRoomLight ? ('on' as const) : ('auto' as const),
           lightColor: spec.defaultLightColor ?? '#ffd28a',
           lightIntensity: spec.defaultLightIntensity ?? 1.0,
         }
@@ -216,6 +267,75 @@ export function isWallMountedProp(propType: PropType): boolean {
   return PROP_CATALOG[propType]?.mountStyle === 'wall';
 }
 
+export function isCeilingMountedProp(propType: PropType): boolean {
+  return PROP_CATALOG[propType]?.mountStyle === 'ceiling';
+}
+
+/** True when a prop stands within the room's walls (outside fixtures sit just past them). */
+export function isPropInsideRoom(prop: PropItem, room: Room): boolean {
+  const { x, y } = prop.position ?? { x: 0, y: 0 };
+  return x >= 0 && x <= room.dimensions.length && y >= 0 && y <= room.dimensions.width;
+}
+
+/** Centre of a ceiling fixture for a pointer at (x, y): kept inside the walls, its top against the ceiling. */
+export function snapPropToCeiling(x: number, y: number, room: Room, propType: PropType, rotationDeg = 0): { x: number; y: number; z: number } | null {
+  if (room.environmentType === 'outdoor_garden') return null;
+  const { length: L, width: W, height: H } = room.dimensions;
+  const { length, width, height } = PROP_CATALOG[propType].dimensions;
+  const a = (rotationDeg * Math.PI) / 180;
+  const halfX = (Math.abs(Math.cos(a)) * length + Math.abs(Math.sin(a)) * width) / 2;
+  const halfY = (Math.abs(Math.sin(a)) * length + Math.abs(Math.cos(a)) * width) / 2;
+  const fit = (v: number, half: number, size: number) =>
+    half * 2 >= size ? size / 2 : Math.max(half, Math.min(size - half, Math.round(v * 2) / 2));
+  return { x: fit(x, halfX, L), y: fit(y, halfY, W), z: Math.max(0, Math.round((H - height) * 100) / 100) };
+}
+
+const MAX_DEFAULT_CEILING_LIGHTS = 7; // plus the work light: OutdoorLightPoolRig lights 8 at most
+
+/**
+ * Starter fixtures for an indoor room, as ordinary items: ceiling lights spaced for its size, a breaker panel
+ * with a work light by the back-left corner, and high windows in basements.
+ */
+export function generateDefaultIndoorFixtures(room: Room, doorways: Doorway[]): PropItem[] {
+  const { length: L, width: W, height: H } = room.dimensions;
+  const id = (name: string) => `fix-${room.id.slice(-8)}-${name}`;
+  const props: PropItem[] = [];
+
+  let cols = Math.max(1, Math.round(L / 13));
+  let rows = Math.max(1, Math.round(W / 13));
+  while (cols * rows > MAX_DEFAULT_CEILING_LIGHTS) {
+    if (cols > 1 && (rows === 1 || L / cols <= W / rows)) cols--; else rows--;
+  }
+  for (let c = 0; c < cols; c++) {
+    for (let r = 0; r < rows; r++) {
+      const at = snapPropToCeiling(((c + 0.5) * L) / cols, ((r + 0.5) * W) / rows, room, 'ceiling_light');
+      if (at) props.push(createPropItem('ceiling_light', at.x, at.y, { id: id(`light-${c}-${r}`), z: at.z }));
+    }
+  }
+
+  if (L >= 6 && W >= 6 && H >= 6.5) {
+    props.push(createPropItem('breaker_panel', 1.3, 0.04, { id: id('breaker'), z: 4.6 }));
+    // Along the back wall, unless a door there is in the way
+    const doorNear = (side: WallSide) => doorways.some(d => {
+      if (d.side !== side) return false;
+      const c = getDoorFloorCoords(d, room);
+      return (side === 'back' ? c.x : c.y) - 1.8 < 4.2;
+    });
+    const alongLeft = doorNear('back') && !doorNear('left');
+    const z = Math.round((H - PROP_CATALOG.work_light.dimensions.height) * 100) / 100;
+    props.push(createPropItem('work_light', alongLeft ? 1.4 : 2.25, alongLeft ? 2.25 : 1.4, { id: id('work-light'), z, rotationDeg: alongLeft ? 90 : 0 }));
+  }
+
+  if ((room.floorLevel ?? 0) < 0) {
+    const z = Math.max(2.5, H - 1.15);
+    const spots: Array<[number, number, number]> = [[L * 0.28, 0.04, 0], [L * 0.72, 0.04, 0], [0.04, W * 0.5, 90], [L - 0.04, W * 0.5, 270]];
+    spots.forEach(([x, y, rotationDeg], i) => props.push(createPropItem('window', x, y, {
+      id: id(`window-${i}`), name: 'Basement Window', z, rotationDeg, dimensions: { length: 3.2, width: 0.3, height: 1.35 }
+    })));
+  }
+  return props;
+}
+
 /** Matches SceneLighting's solar curve: 0 at night, peaking at 1.0 at solar noon (12:00). */
 export function getDaylightFromSimTime(simTime: number): number {
   const date = new Date(simTime);
@@ -233,7 +353,7 @@ export function getEffectiveOutdoorLightOutput(prop: PropItem, daylight: number)
   const mode = prop.lightMode ?? 'auto';
   const baseIntensity = Math.max(0.1, Math.min(2.0, prop.lightIntensity ?? spec.defaultLightIntensity ?? 1.0));
   if (mode === 'off') return 0;
-  if (mode === 'on') return baseIntensity;
+  if (mode === 'on' || spec.isRoomLight) return baseIntensity;
   // Smooth dusk-to-dawn ramp: full ON at night (daylight <= 0.04), OFF in bright sun (daylight >= 0.34)
   const t = Math.max(0, Math.min(1, (0.34 - daylight) / 0.3));
   const smooth = t * t * (3 - 2 * t);

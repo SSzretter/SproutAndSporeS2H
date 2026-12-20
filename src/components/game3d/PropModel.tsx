@@ -3,6 +3,7 @@ import { ClimateBiome, PropItem } from '../../types/sim';
 import { hashString } from '../../utils/rng';
 import { PROP_CATALOG } from '../../utils/outdoorProps';
 import { AssetSlot } from './AssetModels';
+import { BreakerPanelModel, RoomLightModel, WindowModel } from './IndoorFixtureModels';
 import { BIOME_VISUALS, InteractiveGLBProp, OUTDOOR_URLS, Tree } from './OutdoorModels';
 import { OutdoorLightModel } from './OutdoorLightModels';
 
@@ -15,16 +16,35 @@ export function PropModel({
   biome = 'temperate_forest',
   daylight = 1,
   isPreview = false,
+  hangFt = 0,
 }: {
   prop: PropItem;
   biome?: ClimateBiome;
   daylight?: number;
   isPreview?: boolean;
+  /** Gap between a ceiling fixture's top and the ceiling, bridged by rods. */
+  hangFt?: number;
 }) {
   const rotY = ((prop.rotationDeg || 0) * Math.PI) / 180;
   const s = prop.scale ?? 1;
   const vis = BIOME_VISUALS[biome];
   const color = prop.color || vis.fenceColor;
+
+  if (prop.propType === 'ceiling_light' || prop.propType === 'work_light') {
+    return (
+      <group rotation={[0, rotY, 0]}>
+        <RoomLightModel prop={prop} hangFt={hangFt} isPreview={isPreview} />
+      </group>
+    );
+  }
+
+  if (prop.propType === 'breaker_panel' || prop.propType === 'window') {
+    return (
+      <group rotation={[0, rotY, 0]} scale={[s, s, s]}>
+        {prop.propType === 'window' ? <WindowModel prop={prop} daylight={daylight} isPreview={isPreview} /> : <BreakerPanelModel prop={prop} isPreview={isPreview} />}
+      </group>
+    );
+  }
 
   if (PROP_CATALOG[prop.propType]?.isLight) {
     return (

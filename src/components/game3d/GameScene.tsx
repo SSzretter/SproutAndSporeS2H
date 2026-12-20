@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Canvas, useFrame, useThree, ThreeEvent } from '@react-three/fiber';
 import * as THREE from 'three';
-import { HouseShellSpec, InteriorWall, OutsideConditions, Room, Staircase, Tent, Item, PlantItem, MushroomItem, EquipmentItem, PersonItem, PropItem, Position3D } from '../../types/sim';
+import { HouseShellSpec, InteriorWall, OutsideConditions, Room, Staircase, Tent, Item, PlantItem, MushroomItem, EquipmentItem, PersonItem, PropItem, PropType, Position3D, WallSide } from '../../types/sim';
 import { ROLE_METADATA, isCropHarvestReady } from '../../utils/npcWorker';
 import { getItemPlacementIssue, getTentPlacementIssue, PendingPlacement, snapItemPlacement, snapTentPlacement } from '../../utils/spatial';
 import { tentWorldOrigin, itemWorldPosition, isCeilingMounted, Vec3 } from './coords';
@@ -11,8 +11,8 @@ import { EquipmentModel, HeatMatMount } from './EquipmentModel';
 import { OccupantModel, PlayerAvatar, PlayerState } from './CharacterModels';
 import { NpcAgent } from './NpcAgent';
 import { PropModel } from './PropModel';
-import { OutdoorLightPoolRig } from './OutdoorLightModels';
-import { getDaylightFromSimTime, isOutdoorLightProp } from '../../utils/outdoorProps';
+import { OpeningLight, OutdoorLightPoolRig } from './OutdoorLightModels';
+import { getDaylightFromSimTime, getEffectiveOutdoorLightOutput, isCeilingMountedProp, isOutdoorLightProp, isPropInsideRoom, isWallMountedProp, snapPropToCeiling, snapPropToExteriorWall } from '../../utils/outdoorProps';
 import { RoomModel, TentModel, DoorwayModel, Doorway, InteriorWallModel, StaircaseModel, ITEM_USER_DATA } from './EnvironmentModels';
 import { getDoorFloorCoords } from '../../utils/roomDoorways';
 import { LabelProjector, LabelLayer, WorldLabel, LabelRegistry } from './ScreenLabels';
@@ -85,7 +85,7 @@ interface GameSceneProps {
   onRightClickItem: (item: Item, tentId: string | undefined) => void;
   onRightClickTent: (tent: Tent) => void;
   onDeselect: () => void; // Left click on nothing at all
-  onUpdateItemPosition?: (itemId: string, tentId: string | undefined, newPos: Position3D, label: string) => void;
+  onUpdateItemPosition?: (itemId: string, tentId: string | undefined, newPos: Position3D, label: string, rotationDeg?: number) => void;
   onUpdateTentPosition?: (tentId: string, newPos: Position3D, label: string) => void;
   tempUnit: 'F' | 'C';
   showTentStats: boolean; // live temp / RH / VPD / CO2 under each tent's name
@@ -321,6 +321,9 @@ function ItemNode({
   playerRef?: GameSceneProps['playerRef'];
 }) {
   const position = itemWorldPosition(item, room, tent);
+  // Ceiling fixtures follow the ceiling down if the room gets lower
+  const ceilingProp = item.category === 'prop' && isCeilingMountedProp(item.propType);
+  if (ceilingProp) position[1] = Math.max(0, Math.min(position[1], room.dimensions.height - item.dimensions.height));
   const containerTopY = tent ? tentWorldOrigin(tent, room)[1] + tent.dimensions.height : room.dimensions.height;
   const ceilingMounted = item.category !== 'prop' && isCeilingMounted(item, tent ? tent.dimensions.height : room.dimensions.height);
   const hangFt = Math.max(0, containerTopY - (position[1] + item.dimensions.height));
@@ -375,7 +378,7 @@ function ItemNode({
     model = <NpcAgent person={item} room={room} tent={tent} home={position} initialYaw={npcFacingYaw(item, position, room, tent, containerCenter)} ring={ring} playerRef={playerRef} />;
   }
   else if (item.category === 'prop') {
-    model = <PropModel prop={item as PropItem} biome={biome} daylight={daylight} />;
+    model = <PropModel prop={item as PropItem} biome={biome} daylight={daylight} hangFt={ceilingProp ? hangFt : 0} />;
   }
   else model = <OccupantModel occ={item} />;
 
@@ -460,6 +463,8 @@ function CameraRig({
     itemId: string;
     tentId?: string;
     isProp?: boolean;
+    propType?: PropType;
+    rotationDeg?: number;
     itemDims: { length: number; width: number; height: number };
     containerDims: { length: number; width: number; height: number };
     tentOrigin: [number, number];
@@ -515,6 +520,8 @@ function CameraRig({
             itemId: item.id,
             tentId: target.tentId,
             isProp: item.category === 'prop',
+            propType: item.category === 'prop' ? item.propType : undefined,
+            rotationDeg: item.category === 'prop' ? item.rotationDeg : undefined,
             itemDims: item.dimensions,
             containerDims: container,
             tentOrigin: [tx, tz],
@@ -609,6 +616,18 @@ function CameraRig({
           // Convert from world to container local
           const localX = worldX - drag.tentOrigin[0];
           const localY = worldZ - drag.tentOrigin[1];
+
+          // Wall fixtures slide along the walls and ceiling fixtures stay under the ceiling
+          if (drag.propType && isWallMountedProp(drag.propType)) {
+            const snapped = snapPropToExteriorWall(localX, localY, room, drag.propType, playerRef.current, 60);
+            if (snapped) onUpdateItemPosition(drag.itemId, drag.tentId, { x: snapped.x, y: snapped.y, z: drag.currentZ }, `✥ ${drag.itemName}: ${snapped.side} wall`, snapped.rotationDeg);
+            return;
+          }
+          if (drag.propType && isCeilingMountedProp(drag.propType)) {
+            const at = snapPropToCeiling(localX, localY, room, drag.propType, drag.rotationDeg);
+            if (at) onUpdateItemPosition(drag.itemId, drag.tentId, { ...at, z: drag.currentZ }, `✥ ${drag.itemName}: X ${at.x.toFixed(1)} ft, Y ${at.y.toFixed(1)} ft`);
+            return;
+          }
 
           // Props may sit anywhere in the surrounding yard; indoor equipment/crops stay inside container bounds
           const halfL = drag.itemDims.length / 2;
@@ -737,35 +756,53 @@ function CameraRig({
   );
 }
 
-/** Indoor fill + time-of-day sun/sky for outdoor gardens, houses & greenhouses, plus lit grow lights. */
+const MAX_LIT_WINDOWS = 4;
+const MAX_LIT_DOORS = 2;
+const DOOR_OPENS_WITHIN_FT = 4.5; // matches DoorwayModel
+
+/**
+ * Time-of-day sun and sky outside. Indoors only real sources count: room lights, grow lights, windows and open
+ * outside doors.
+ */
 function SceneLighting({
   room,
   simTime,
   houseShell,
   playerRef,
   selectedId,
+  exteriorDoors,
 }: {
   room: Room;
   simTime: number;
   houseShell?: HouseShellSpec;
   playerRef: React.MutableRefObject<PlayerState>;
   selectedId?: string | null;
+  exteriorDoors: Array<{ side: WallSide; x: number; y: number }>;
 }) {
   const date = new Date(simTime);
   const hour = date.getHours() + date.getMinutes() / 60;
   const daylight = getDaylightFromSimTime(simTime);
   const p = playerRef.current;
-  const playerOutside =
-    p.x < -0.1 ||
-    p.x > room.dimensions.length + 0.1 ||
-    p.y < -0.1 ||
-    p.y > room.dimensions.width + 0.1;
+  const { length: L, width: W } = room.dimensions;
+  const { camera } = useThree();
+  // Outside once the camera has followed the cultivator out, so the room doesn't go dark while still in view.
+  // Checked every frame: the swap shouldn't wait for the next sim tick.
+  const isOutside = () => {
+    if (p.x >= -0.1 && p.x <= L + 0.1 && p.y >= -0.1 && p.y <= W + 0.1) return false;
+    const c = camera.position;
+    return !(c.x > 0 && c.x < L && c.z > 0 && c.z < W && c.y < room.dimensions.height);
+  };
+  const [, relight] = useState(false);
+  const playerOutside = isOutside();
+  useFrame(() => { if (isOutside() !== playerOutside) relight(v => !v); });
   const exposed = playerOutside || room.environmentType === 'outdoor_garden' || room.environmentType === 'greenhouse';
   const growLights: Vec3[] = [];
+  let roomGrowLights = 0;
   const addLights = (items: Item[], tent?: Tent) => {
     for (const it of items) {
-      if (growLights.length >= MAX_GROW_LIGHTS) return;
       if (it.category === 'equipment' && it.type === 'grow_light' && it.powerOn && isLightScheduledOn(hour, it.schedule)) {
+        if (!tent) roomGrowLights++;
+        if (growLights.length >= MAX_GROW_LIGHTS) continue;
         const [x, y, z] = itemWorldPosition(it, room, tent);
         growLights.push([x, y - 0.1, z]);
       }
@@ -774,32 +811,81 @@ function SceneLighting({
   room.tents.forEach(t => addLights(t.items, t));
   addLights(room.items);
 
-  const outdoorLightProps = room.items.filter((it): it is PropItem => isOutdoorLightProp(it));
+  // The renderer's lamps shine straight through walls, so in an enclosed room only those on the cultivator's
+  // side of them are lit. Outside light gets in through windows and open doors (OpeningLight).
+  const enclosed = !room.environmentType || room.environmentType === 'indoor';
+  const lightProps = room.items.filter((it): it is PropItem => isOutdoorLightProp(it));
+  const litProps = enclosed ? lightProps.filter(it => isPropInsideRoom(it, room) !== playerOutside) : lightProps;
+
+  const openings: Array<{ key: string; pos: Vec3; inward: [number, number]; size: number; door?: boolean }> = [];
+  if (enclosed && !playerOutside) {
+    const inwardOf: Record<WallSide, [number, number]> = { back: [0, 1], front: [0, -1], left: [1, 0], right: [-1, 0] };
+    const mouth = (x: number, height: number, z: number, side: WallSide): Vec3 => [x + inwardOf[side][0] * 0.3, height, z + inwardOf[side][1] * 0.3];
+    for (const it of room.items) {
+      if (openings.length >= MAX_LIT_WINDOWS) break;
+      if (it.category !== 'prop' || it.propType !== 'window' || !it.position) continue;
+      const { x, y, z } = it.position;
+      const gaps: Array<[WallSide, number]> = [['back', y], ['front', W - y], ['left', x], ['right', L - x]];
+      const [side, gap] = gaps.reduce((a, b) => (Math.abs(b[1]) < Math.abs(a[1]) ? b : a));
+      if (Math.abs(gap) > 1) continue; // not on an outside wall
+      const s = it.scale ?? 1;
+      // size 1 = a standard 3.2 × 3.4 ft window
+      openings.push({ key: it.id, pos: mouth(x, z, y, side), inward: inwardOf[side], size: (it.dimensions.length * it.dimensions.height * s * s) / 11 });
+    }
+    exteriorDoors.slice(0, MAX_LIT_DOORS).forEach((d, i) => openings.push({
+      key: `door-${i}`, pos: mouth(d.x, 5.5, d.y, d.side), inward: inwardOf[d.side], size: 1.8, door: true
+    }));
+  }
+  // What's outside an opening: daylight, a trace of night sky, and any lamps near it
+  const outsideLightAt = ([x, , z]: Vec3) => {
+    const lamps = lightProps.filter(it => !isPropInsideRoom(it, room)).reduce((sum, it) => {
+      const d = Math.hypot((it.position?.x ?? 0) - x, (it.position?.y ?? 0) - z);
+      return sum + getEffectiveOutdoorLightOutput(it, daylight) * Math.max(0, 1 - d / 16);
+    }, 0);
+    return 0.01 + daylight + Math.min(0.2, lamps * 0.1);
+  };
+
+  // How well the room's own lights cover it (1 = one per ~170 sq ft). It drives the bounced light, which is all
+  // that reaches corners: with everything off an indoor room is almost black.
+  const roomOutput = litProps.reduce((sum, it) => sum + getEffectiveOutdoorLightOutput(it, daylight), 0)
+    + roomGrowLights * 0.7
+    + openings.reduce((sum, o) => sum + (o.door ? 0 : o.size * outsideLightAt(o.pos) * 0.8), 0);
+  const indoorLight = Math.min(1.3, (roomOutput * 170) / Math.max(120, L * W));
 
   const biome = houseShell?.biome || 'temperate_forest';
   const daySkyHex = biome === 'arid_desert' ? '#fcd34d' : biome === 'coastal_pacific' ? '#94a3b8' : '#7dd3fc';
   const sky = exposed
     ? new THREE.Color('#0b1020').lerp(new THREE.Color(daySkyHex), daylight)
-    : new THREE.Color('#0b0f17').lerp(new THREE.Color('#334155'), daylight * 0.6);
+    : new THREE.Color('#05070b').lerp(new THREE.Color('#334155'), daylight * 0.6);
 
   return (
     <>
       <color attach="background" args={[sky]} />
       <fog attach="fog" args={[sky.getStyle(), 44, 140]} />
       {/* Image-based fill and reflections; the flat fills are lower than before since the environment adds light */}
-      <SceneEnvironment exposed={exposed} daylight={daylight} biome={biome} />
-      <hemisphereLight args={['#e0f2fe', '#1c1917', exposed ? 0.2 + daylight * 0.45 : 0.35 + daylight * 0.12]} />
-      <ambientLight intensity={exposed ? 0.1 + daylight * 0.15 : 0.18} />
-      <KeyLight room={room} exposed={exposed} daylight={daylight} />
+      <SceneEnvironment exposed={exposed} daylight={daylight} indoorLight={indoorLight} biome={biome} />
+      <hemisphereLight args={['#e0f2fe', '#1c1917', exposed ? 0.2 + daylight * 0.45 : 0.28 + indoorLight * 0.5]} />
+      <ambientLight intensity={exposed ? 0.1 + daylight * 0.15 : 0.2 + indoorLight * 0.2} />
+      <KeyLight room={room} exposed={exposed} daylight={daylight} indoorLight={indoorLight} />
       {growLights.map((pos, i) => (
         <GrowLightSpot key={i} position={pos} />
       ))}
       <OutdoorLightPoolRig
-        items={outdoorLightProps}
+        items={litProps}
         daylight={daylight}
         playerPos={p}
         selectedId={selectedId}
       />
+      {openings.map(o => (
+        <OpeningLight
+          key={o.key}
+          position={o.pos}
+          inward={o.inward}
+          strength={o.size * outsideLightAt(o.pos) * 30}
+          color={daylight > 0.1 ? '#e8f3ff' : '#ffe3b8'}
+          openFor={o.door ? () => (Math.hypot(p.x - o.pos[0], p.y - o.pos[2]) < DOOR_OPENS_WITHIN_FT ? 1 : 0) : undefined}
+        />
+      ))}
       <ShadowManager />
       <ContactShadowDecal room={room} />
     </>
@@ -1026,7 +1112,7 @@ function SceneContent(props: GameSceneProps & { labels: WorldLabel[]; labelRegis
 
   return (
     <>
-      <SceneLighting room={room} simTime={simTime} houseShell={houseShell} playerRef={playerRef} selectedId={selectedId} />
+      <SceneLighting room={room} simTime={simTime} houseShell={houseShell} playerRef={playerRef} selectedId={selectedId} exteriorDoors={exteriorDoors} />
       <CameraRig playerRef={playerRef} cameraYawRef={cameraYawRef} room={room} selectedTarget={props.selectedTarget} hoverTarget={props.hoverTarget} onUpdateItemPosition={props.onUpdateItemPosition} onUpdateTentPosition={props.onUpdateTentPosition} onCameraFocusChange={props.onCameraFocusChange} />
       <RoomModel
         room={room}

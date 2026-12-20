@@ -4,7 +4,7 @@ import { Grid } from '@react-three/drei';
 import * as THREE from 'three';
 import { HouseShellSpec, InteriorWall, OutsideConditions, Room, Staircase, Tent } from '../../types/sim';
 import { Vec3 } from './coords';
-import { AssetSlot, BreakerPanel, CagedWorkLight, RollerShutter } from './AssetModels';
+import { AssetSlot, RollerShutter } from './AssetModels';
 import type { WallSide } from '../../types/sim';
 import { roomSurfaces, SurfaceKind, useSurfaceMaps } from './surfaceTextures';
 import { GardenSurroundings, HouseExteriorGrounds } from './OutdoorModels';
@@ -222,35 +222,6 @@ function RoomCeiling({ L, W, H, surface }: { L: number; W: number; H: number; su
   );
 }
 
-/**
- * Utility corner of an indoor room: a breaker panel on the back wall near the left corner and a caged work
- * light hanging from the ceiling in front of it. The light runs along the back wall unless a door there would
- * put it in the way, in which case it runs along the left wall.
- */
-function RoomFixtures({ room, doorSides }: { room: Room; doorSides: WallSide[] }) {
-  const { length: L, width: W, height: H } = room.dimensions;
-  if (L < 6 || W < 6 || H < 6.5) return null;
-  const lightSpan = 3.9; // the work light's length in feet
-  const backBlocked = doorSides.includes('back') && L / 2 - 1.8 < 0.3 + lightSpan;
-  const leftBlocked = doorSides.includes('left') && W / 2 - 1.8 < 0.3 + lightSpan;
-  const alongLeft = backBlocked && !leftBlocked;
-  const lightPos: Vec3 = alongLeft ? [1.4, H, 0.3 + lightSpan / 2] : [0.3 + lightSpan / 2, H, 1.4];
-  return (
-    <group>
-      <group position={[1.3, 4.6, 0]}>
-        <AssetSlot fallback={null}>
-          <BreakerPanel />
-        </AssetSlot>
-      </group>
-      <group position={lightPos} rotation={[0, alongLeft ? Math.PI / 2 : 0, 0]}>
-        <AssetSlot fallback={null}>
-          <CagedWorkLight lit />
-        </AssetSlot>
-      </group>
-    </group>
-  );
-}
-
 /** Low wooden garden fence: posts every 2 ft and two rails, with a 3 ft gap at each doorway. */
 function GardenFence({ L, W, doorSides }: { L: number; W: number; doorSides: WallSide[] }) {
   const GAP = 1.6; // half the opening at a door
@@ -451,33 +422,6 @@ function HouseShellExterior({
   );
 }
 
-/** High hopper basement egress windows near the ceiling when floorLevel < 0 */
-function BasementWindows({ L, W, H }: { L: number; W: number; H: number }) {
-  const winY = Math.max(2.5, H - 1.15);
-  const windows: Array<{ pos: Vec3; rotY: number }> = [
-    { pos: [L * 0.28, winY, 0.08], rotY: 0 },
-    { pos: [L * 0.72, winY, 0.08], rotY: 0 },
-    { pos: [0.08, winY, W * 0.5], rotY: Math.PI / 2 },
-    { pos: [L - 0.08, winY, W * 0.5], rotY: -Math.PI / 2 }
-  ];
-  return (
-    <group>
-      {windows.map((w, idx) => (
-        <group key={idx} position={w.pos} rotation={[0, w.rotY, 0]} raycast={() => null}>
-          <mesh>
-            <boxGeometry args={[3.2, 1.35, 0.14]} />
-            <meshStandardMaterial color="#3f3f46" roughness={0.8} />
-          </mesh>
-          <mesh position={[0, 0, 0.04]}>
-            <boxGeometry args={[2.8, 1.0, 0.1]} />
-            <meshStandardMaterial color="#bae6fd" emissive="#e0f2fe" emissiveIntensity={0.35} roughness={0.15} metalness={0.2} />
-          </mesh>
-        </group>
-      ))}
-    </group>
-  );
-}
-
 export function RoomModel({
   room,
   onFloorClick,
@@ -585,8 +529,6 @@ export function RoomModel({
             solidWhenOutside
             doorOpenings={doorOpenings}
           />
-          {isBasement && <BasementWindows L={L} W={W} H={H} />}
-          <RoomFixtures room={room} doorSides={doorSides} />
         </>
       )}
     </group>
