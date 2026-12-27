@@ -13,7 +13,7 @@ export const RoomPanel: React.FC<InspectorContext> = (props) => {
     
   const allRoomItems = [
     ...room.tents.map(t => ({ ...t, kind: 'tent' as const })),
-    // Plants in grow rack trays are listed in their rack's tray map instead
+    // Plants in seed trays are listed in their shelf's tray map instead
     ...room.items.filter(i => !isRackedPlant(i)).map(i => ({ ...i, kind: 'item' as const }))
   ];
 

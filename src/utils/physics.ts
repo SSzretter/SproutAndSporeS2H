@@ -1457,7 +1457,7 @@ function simulateCropItem(params: {
     const isDay = enclosureClimate.lightPPFD > 60;
     const isOutdoor = room.environmentType === 'outdoor_garden' || room.environmentType === 'greenhouse';
 
-    // Check if plant is in a grow rack tray (with optional humidity dome, height elevation & heat conduction)
+    // Check if plant is in a seed tray (with optional humidity dome, height elevation & heat conduction)
     const rackItem = plant.rackSlot ? enclosureItems.find(i => i.id === plant.rackSlot!.rackId) as EquipmentItem | undefined : undefined;
     const hasFloorHeatMat = hasRackFloorHeatMat(enclosureItems);
     const trayMicro = rackItem && plant.rackSlot ? calculateTrayMicroclimate({
@@ -1514,7 +1514,7 @@ function simulateCropItem(params: {
     // A. Root Zone Temperature Simulation
     let targetRootTemp = isOutdoor ? cropClimate.tempF * 0.82 + 12.0 : cropClimate.tempF * 0.75 + 16.0;
     targetRootTemp = applyRootZoneHeat(targetRootTemp, rootHeat);
-    // If on a grow rack, add conducted bottom heat from tier position
+    // If in a seed tray, add conducted bottom heat from tier position
     if (trayMicro?.conductedMatHeatF && !rootHeat) {
       targetRootTemp += trayMicro.conductedMatHeatF * 0.65;
     }

@@ -851,7 +851,7 @@ export function normalizeSimulationState(rawState: SimulationState): SimulationS
       }))
     }));
 
-    // Backfill equipment links and re-seat plants in their grow rack cells
+    // Backfill equipment links and re-seat plants in their seed tray cells
     state.rooms = state.rooms.map(rm => {
       try {
         return syncRoomRacks(migrateEquipmentLinks(migrateRoomClimateControl(rm)));

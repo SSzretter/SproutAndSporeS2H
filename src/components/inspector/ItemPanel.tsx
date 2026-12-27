@@ -15,7 +15,7 @@ import { NpcDossier } from '../NpcDossier';
 import { PlantCard } from './PlantCard';
 import { MushroomCard } from './MushroomCard';
 import { EquipmentCard } from './EquipmentCard';
-import { describeRackSlot, isGrowRack, getRackTiers, getRackDimensions, getRackTierSpacingFt, createRackTiers, getRackTrayLayout, describeTrayLayout, getRackBottomShelfFt } from '../../utils/growRacks';
+import { describeRackSlot, hasSeedTrays } from '../../utils/growRacks';
 import { CommitNumberInput } from '../CommitNumberInput';
 import { placeItemInFreeSpace, syncItemGeometry, describePositionRange } from '../../utils/spatial';
 import type { ItemSectionProps } from './types';
@@ -115,171 +115,8 @@ export const ItemPanel: React.FC<ItemSectionProps> = (props) => {
             </button>
           </div>
 
-          {/* Dimensions Editor: Specialized for Grow Racks vs Standard Items */}
-          {currentItem.category === 'equipment' && currentItem.type === 'storage_shelf' ? null : currentItem.category === 'equipment' && currentItem.type === 'grow_rack' ? (() => {
-            const eq = currentItem as EquipmentItem;
-            const tiers = getRackTiers(eq);
-            const dims = getRackDimensions(eq);
-            const tierCount = tiers.length;
-            const traysPerTier = tiers[0]?.trays || 1;
-            const spacing = getRackTierSpacingFt(eq);
-            const isSideBySide = getRackTrayLayout(eq) === 'side_by_side';
-            const containerDims = currentTent ? currentTent.dimensions : room.dimensions;
-            const fitsLength = dims.length <= containerDims.length + 0.15;
-            const fitsWidth = dims.width <= containerDims.width + 0.15;
-            const fitsHeight = dims.height <= containerDims.height + 0.15;
-            const fitsAll = fitsLength && fitsWidth && fitsHeight;
-
-            return (
-              <div className="bg-zinc-950/70 border border-zinc-800/80 rounded-xl p-3.5 space-y-3">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-semibold text-zinc-300 flex items-center gap-1.5">
-                    <Layers className="w-3.5 h-3.5 text-emerald-400" />
-                    Grow Rack Architecture &amp; Dimensions
-                  </span>
-                  <span className="font-mono text-emerald-400 text-xs">
-                    {dims.length}′ L × {dims.width}′ W × {dims.height}′ H ({(dims.length * dims.width).toFixed(2)} sq ft)
-                  </span>
-                </div>
-
-                {/* Enclosure Fit Badge & Auto-Fit 3x2x2 Preset Button */}
-                <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-lg bg-zinc-900 border border-zinc-800 text-xs">
-                  <div className="flex items-center gap-1.5">
-                    {fitsAll ? (
-                      <span className="flex items-center gap-1 text-emerald-400 font-medium">
-                        <CheckCircle2 className="w-4 h-4 shrink-0" /> Fits inside {parentName} ({containerDims.length}′ × {containerDims.width}′ × {containerDims.height}′)
-                      </span>
-                    ) : (
-                      <span className="flex items-center gap-1 text-amber-400 font-medium">
-                        <AlertTriangle className="w-4 h-4 shrink-0" /> Exceeds {parentName} limits ({containerDims.length}′ × {containerDims.width}′ × {containerDims.height}′)!
-                      </span>
-                    )}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const updated: EquipmentItem = {
-                        ...eq,
-                        name: 'AC Infinity 2-Tier Propagation Shelf (36" × 24")',
-                        trayLayout: 'side_by_side',
-                        rackTierSpacingFt: 1.0,
-                        rackBottomShelfFt: 0,
-                        rackTiers: createRackTiers({ tiers: 2, traysPerTier: 3, insert: tiers[0]?.insert || 'cells_72' })
-                      };
-                      onUpdateItem({ ...updated, dimensions: getRackDimensions(updated) }, selectedParentTentId);
-                    }}
-                    className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-mono text-[11px] font-bold shadow-sm transition-all"
-                  >
-                    Auto-Fit 3x2x2 Tent (2 Levels · 3 Trays Across)
-                  </button>
-                </div>
-
-                {/* Architecture Inputs */}
-                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
-                  <div>
-                    <label className="text-[10px] font-mono uppercase text-zinc-400 block mb-1">
-                      Shelves / Levels
-                    </label>
-                    <CommitNumberInput
-                      integer
-                      min={1}
-                      max={8}
-                      value={tierCount}
-                      onCommit={count => {
-                        const updated: EquipmentItem = {
-                          ...eq,
-                          rackTiers: createRackTiers({ tiers: count, traysPerTier, insert: tiers[0]?.insert || 'cells_72' })
-                        };
-                        onUpdateItem({ ...updated, dimensions: getRackDimensions(updated) }, selectedParentTentId);
-                      }}
-                      className="w-full bg-zinc-900 border border-zinc-750 focus:border-emerald-500 rounded-lg px-2.5 py-1 text-xs font-mono text-zinc-100"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="text-[10px] font-mono uppercase text-zinc-400 block mb-1">
-                      1020 Trays / Level
-                    </label>
-                    <CommitNumberInput
-                      integer
-                      min={1}
-                      max={4}
-                      value={traysPerTier}
-                      onCommit={count => {
-                        const updated: EquipmentItem = {
-                          ...eq,
-                          rackTiers: createRackTiers({ tiers: tierCount, traysPerTier: count, insert: tiers[0]?.insert || 'cells_72' })
-                        };
-                        onUpdateItem({ ...updated, dimensions: getRackDimensions(updated) }, selectedParentTentId);
-                      }}
-                      className="w-full bg-zinc-900 border border-zinc-750 focus:border-emerald-500 rounded-lg px-2.5 py-1 text-xs font-mono text-zinc-100"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="text-[10px] font-mono uppercase text-zinc-400 block mb-1">
-                      Level Height (ft)
-                    </label>
-                    <CommitNumberInput
-                      min={0.5}
-                      max={3}
-                      step={0.05}
-                      value={spacing}
-                      onCommit={val => {
-                        const updated: EquipmentItem = {
-                          ...eq,
-                          rackTierSpacingFt: val
-                        };
-                        onUpdateItem({ ...updated, dimensions: getRackDimensions(updated) }, selectedParentTentId);
-                      }}
-                      className="w-full bg-zinc-900 border border-zinc-750 focus:border-emerald-500 rounded-lg px-2.5 py-1 text-xs font-mono text-zinc-100"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="text-[10px] font-mono uppercase text-zinc-400 block mb-1" title="How high the bottom level sits. 0 = the bottom trays sit on the floor, like the built-in shelf of a propagation tent.">
-                      Bottom Level (in)
-                    </label>
-                    <CommitNumberInput
-                      min={0}
-                      max={24}
-                      step={0.5}
-                      value={Math.round(getRackBottomShelfFt(eq) * 120) / 10}
-                      onCommit={inches => {
-                        const updated: EquipmentItem = { ...eq, rackBottomShelfFt: inches / 12 };
-                        onUpdateItem({ ...updated, dimensions: getRackDimensions(updated) }, selectedParentTentId);
-                      }}
-                      className="w-full bg-zinc-900 border border-zinc-750 focus:border-emerald-500 rounded-lg px-2.5 py-1 text-xs font-mono text-zinc-100"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="text-[10px] font-mono uppercase text-zinc-400 block mb-1">
-                      1020 Tray Layout
-                    </label>
-                    <select
-                      value={isSideBySide ? 'side_by_side' : 'end_to_end'}
-                      onChange={e => {
-                        const updated: EquipmentItem = {
-                          ...eq,
-                          trayLayout: e.target.value as 'side_by_side' | 'end_to_end'
-                        };
-                        onUpdateItem({ ...updated, dimensions: getRackDimensions(updated) }, selectedParentTentId);
-                      }}
-                      className="w-full bg-zinc-900 border border-zinc-750 focus:border-emerald-500 rounded-lg px-2 py-1 text-xs font-mono text-zinc-100"
-                    >
-                      <option value="side_by_side">Side-by-Side ({describeTrayLayout('side_by_side', traysPerTier)})</option>
-                      <option value="end_to_end">End-to-End ({describeTrayLayout('end_to_end', traysPerTier)})</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div className="text-[10px] text-zinc-400 font-mono">
-                  Calculated frame: {dims.length}′ ({Math.round(dims.length * 12)}″) wide × {dims.width}′ ({Math.round(dims.width * 12)}″) deep × {dims.height}′ ({Math.round(dims.height * 12)}″) tall · Holds {tierCount * traysPerTier} × 1020 trays
-                </div>
-              </div>
-            );
-          })() : (
+          {/* Dimensions Editor: wire shelves have their own card */}
+          {currentItem.category === 'equipment' && currentItem.type === 'storage_shelf' ? null : (
             <div className="bg-zinc-950/70 border border-zinc-800/80 rounded-xl p-3.5 space-y-2">
               <div className="flex items-center justify-between text-xs">
                 <span className="font-semibold text-zinc-300 flex items-center gap-1.5">
@@ -500,11 +337,11 @@ export const ItemPanel: React.FC<ItemSectionProps> = (props) => {
                 const plant = currentItem as PlantItem;
                 const containerItems = currentTent ? currentTent.items : room.items;
                 const rack = containerItems.find(i => i.id === plant.rackSlot!.rackId);
-                if (!rack || !isGrowRack(rack)) return null;
+                if (!rack || !hasSeedTrays(rack)) return null;
                 return (
                   <div className="py-1 border-b border-zinc-850 space-y-1.5">
                     <div className="flex justify-between gap-2">
-                      <span className="text-zinc-400 shrink-0">Grow Rack:</span>
+                      <span className="text-zinc-400 shrink-0">Wire Shelf:</span>
                       <button
                         type="button"
                         onClick={() => props.onSelectItem(rack.id, selectedParentTentId)}
@@ -931,7 +768,7 @@ export const ItemPanel: React.FC<ItemSectionProps> = (props) => {
             </h3>
             <p className="text-sm text-zinc-400 mt-2">
               Are you sure you want to remove this {currentItem.category} from {parentName}?
-              {isGrowRack(currentItem) && (() => {
+              {hasSeedTrays(currentItem) && (() => {
                 const sown = (currentTent ? currentTent.items : room.items).filter(i => i.category === 'plant' && i.rackSlot?.rackId === currentItem.id).length;
                 return sown > 0 ? ` The ${sown} plant${sown === 1 ? '' : 's'} in its trays will be removed with it.` : null;
               })()}

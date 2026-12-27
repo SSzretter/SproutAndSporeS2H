@@ -1,5 +1,5 @@
 import { Item, Room, Tent } from '../types/sim';
-import { isGrowRack } from './growRacks';
+import { hasSeedTrays } from './growRacks';
 import { getLampWatts, isOutdoorLightProp, isPropInsideRoom, PROP_CATALOG } from './outdoorProps';
 import { isLightScheduledOn } from './roomThermal';
 import { getTentCorner } from './spatial';
@@ -132,7 +132,7 @@ export function createRoomPlantLight(room: Room, simTime: number, sunPpfd?: numb
 
   return item => {
     const host = item.category === 'plant' && item.rackSlot
-      ? room.items.find(i => i.id === item.rackSlot!.rackId && isGrowRack(i)) ?? item
+      ? room.items.find(i => i.id === item.rackSlot!.rackId && hasSeedTrays(i)) ?? item
       : item;
     const cached = cache.get(host.id);
     if (cached) return cached;

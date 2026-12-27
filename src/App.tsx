@@ -21,7 +21,6 @@ import { simulateNpcRoomTick } from './utils/npcWorker';
 import { carryShelfContents } from './utils/shelfPlacement';
 import { isStorageShelf } from './utils/shelves';
 import { PendingPlacement, canPlaceByHand, syncItemGeometry, placeItemInFreeSpace, syncRoomRacks, placeNewRoomContents, clampItemPosition } from './utils/spatial';
-import { isGrowRack } from './utils/growRacks';
 import { migrateEquipmentLinks } from './utils/equipmentLinks';
 import { getPlantStageStartSize } from './utils/plantLifecycle';
 import { getCachedHourlyWeather, getOutdoorConditionsForSimTime, CachedWeatherPackage } from './utils/weatherService';
@@ -87,7 +86,7 @@ export default function App() {
     setIsAddRoomModalOpen(true);
   }, []);
   const [addModalTentId, setAddModalTentId] = useState<string | null>(null);
-  const [addModalRackId, setAddModalRackId] = useState<string | null>(null); // Sow straight into this grow rack
+  const [addModalRackId, setAddModalRackId] = useState<string | null>(null); // Sow straight into this shelf's seed trays
   const [isHarvestModalOpen, setIsHarvestModalOpen] = useState(false);
   const [isLocationModalOpen, setIsLocationModalOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<'dashboard' | 'floorplan'>('dashboard');
@@ -958,8 +957,8 @@ export default function App() {
 
       // A rack's size follows its shelves, so keep it inside its walls when that changes
       const fitToContainer = (container: Dimensions): Item =>
-        (isGrowRack(updatedItem) || isStorageShelf(updatedItem)) && updatedItem.position
-          ? { ...updatedItem, position: clampItemPosition({ ...updatedItem.position, ...(isStorageShelf(updatedItem) && { z: 0 }) }, updatedItem.dimensions, container) }
+        isStorageShelf(updatedItem) && updatedItem.position
+          ? { ...updatedItem, position: clampItemPosition({ ...updatedItem.position, z: 0 }, updatedItem.dimensions, container) }
           : updatedItem;
 
       const updatedRooms = currentRooms.map(rm => {
@@ -1015,7 +1014,7 @@ export default function App() {
         if (found) targetRoomId = found.id;
       }
 
-      // Removing a grow rack also removes the plants sown in its trays
+      // Removing a wire shelf also removes the plants sown in its trays
       const keep = (i: Item) => i.id !== itemId && !(i.category === 'plant' && i.rackSlot?.rackId === itemId);
 
       const updatedRooms = currentRooms.map(rm => {
@@ -1204,7 +1203,7 @@ export default function App() {
             items: [...r.items, ...newItems]
           };
         }
-      }).map(r => (r.id === targetRoomId ? syncRoomRacks(r) : r)); // seat sown plants in their rack cells
+      }).map(r => (r.id === targetRoomId ? syncRoomRacks(carryShelfContents(targetRoom, r)) : r)); // seat sown plants in their cells; set things onto a new shelf
 
       const updatedActiveRoom = updatedRooms.find(r => r.id === activeRId) || updatedRooms[0];
 
@@ -1223,7 +1222,7 @@ export default function App() {
             type: 'info',
             title: newItems.length > 1 ? `Sowed ${newItems.length} × ${newItem.name.replace(/ \(.*\)$/, '')}` : `Item Added: ${newItem.name}`,
             message: newItems.length > 1
-              ? `${newItems.length} plants sown into rack trays in ${destinationName}.`
+              ? `${newItems.length} plants sown into seed trays in ${destinationName}.`
               : `${newItem.name} introduced into ${destinationName}.`
           }
         ]

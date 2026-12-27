@@ -24,7 +24,7 @@ import {
 } from './nutrientReservoirs';
 import { getRackTrayMatRiseF, hasRackFloorHeatMat } from './equipmentLinks';
 import {
-  calculateTrayMicroclimate, getRackSlotCode, getRackTiers, getTrayMistWetness, isGrowRack, isTrayDomed, isTrayWet, mistRackTray
+  calculateTrayMicroclimate, getRackSlotCode, getRackTiers, getTrayMistWetness, hasSeedTrays, isTrayDomed, isTrayWet, mistRackTray
 } from './growRacks';
 
 const DAY_MS = 86400000;
@@ -810,7 +810,7 @@ export function simulateNpcRoomTick(
         const floorHeatMatActive = hasRackFloorHeatMat(items);
         const lightAt = tent ? undefined : createRoomPlantLight(room, simTime);
         for (const rack of items) {
-          if (!isGrowRack(rack)) continue;
+          if (!hasSeedTrays(rack)) continue;
           const tiers = getRackTiers(rack);
           for (let ti = 0; ti < tiers.length; ti++) {
             for (let tr = 0; tr < tiers[ti].trays; tr++) {

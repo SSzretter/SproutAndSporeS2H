@@ -1,30 +1,26 @@
 import { Dimensions, EquipmentItem, Item, Position3D, RackSlot, RackTier, TrayInsertType, Climate, PlantStage } from '../types/sim';
+import { getShelfSurfacesFt, getShelfTiers, getTrayGrid, isStorageShelf, TRAY_LONG_FT, TRAY_SHORT_FT } from './shelves';
 
 /**
- * Grow racks: multi-tier shelves of standard 1020 trays (10" × 20"). Each shelf holds one or more
- * trays side by side along the rack's length, and every tray on a shelf uses the same insert
- * (cell plug tray or square pots). Each cell holds its own PlantItem, linked by `rackSlot`; its
- * position, cell size and container come from the rack (see syncRackedPlants in spatial.ts).
+ * Seed trays on wire shelves (shelves.ts). Each shelf ("tier", 0 at the bottom) is plain or filled with trays that
+ * all use the same insert (cell plug tray or square pots). Each cell holds its own PlantItem, linked by `rackSlot`;
+ * its position, cell size and container come from the shelf (see syncRackedPlants in spatial.ts).
  *
- * Rack coordinates: position is the footprint center (like any item), trays run along the length
- * (x), the tray's short side runs across the width (y), and shelf 0 is the bottom one.
+ * How the trays lie follows from the shelf's footprint (getTrayGrid). They're numbered left to right, then back to
+ * front.
  */
 
 const IN = 1 / 12;
 const roundFt = (v: number) => Math.round(v * 1000) / 1000;
 
-// Outer size of a 1020 tray: 10.75" × 21.5" × 2.5"
-// Standard 1020 propagation dome: 7" tall (or 2.5" low dome)
-export const TRAY_1020 = {
-  lengthFt: 21.5 * IN, // 1.7917 ft (21.5 inches along long side)
-  widthFt: 10.75 * IN,  // 0.8958 ft (10.75 inches along short side)
-  heightFt: 2.5 * IN,   // 0.2083 ft (2.5 inches tray depth)
-  domeHeightFt: 7.0 * IN // 0.5833 ft (7.0 inches standard propagation dome)
+// Seed tray, with the usual 7" humidity dome
+export const SEED_TRAY = {
+  lengthFt: TRAY_LONG_FT,
+  widthFt: TRAY_SHORT_FT,
+  heightFt: 2.5 * IN,
+  domeHeightFt: 7.0 * IN
 };
 
-// Rack frame: posts / shelf lip around the trays, and a freestanding rack's bottom shelf height off the floor
-const FRAME_MARGIN_FT = 0.1;
-export const DEFAULT_BOTTOM_SHELF_FT = 4 * IN;
 // Cells sit on the tray floor
 const TRAY_FLOOR_FT = 0.25 * IN;
 
@@ -48,140 +44,21 @@ export const TRAY_INSERTS: Record<TrayInsertType, TrayInsertSpec> = {
   cells_200: { label: '200-cell plug tray', kind: 'cell', cols: 10, rows: 20, cellSizeIn: 1.0, depthIn: 1.75 },
   pots_4in_8: { label: '8 × 4" square pots', kind: 'pot', cols: 2, rows: 4, cellSizeIn: 4, depthIn: 3.5 },
   pots_3_5in_18: { label: '18 × 3.5" square pots', kind: 'pot', cols: 3, rows: 6, cellSizeIn: 3.5, depthIn: 3.5 },
-  microgreens_mesh: { label: 'Open 1020 flood mat / mesh', kind: 'cell', cols: 1, rows: 1, cellSizeIn: 10.0, depthIn: 1.5 }
+  microgreens_mesh: { label: 'Open mesh / flood mat', kind: 'cell', cols: 1, rows: 1, cellSizeIn: 10.0, depthIn: 1.5 }
 };
 
 export const TRAY_INSERT_TYPES = Object.keys(TRAY_INSERTS) as TrayInsertType[];
 
-export interface GrowRackPreset {
-  name: string;
-  tiers: number;
-  traysPerTier: number;
-  tierSpacingFt: number;
-  bottomShelfFt?: number; // 0 = bottom trays sit on the floor (default 4")
-  insert: TrayInsertType;
-  rackType?: 'standard' | 'ebb_and_flow';
-  trayLayout?: 'side_by_side' | 'end_to_end';
-  integratedReservoirL?: number;
-  floodsPerDay?: number;
-  desc?: string;
-}
-
-export const GROW_RACK_PRESETS: GrowRackPreset[] = [
-  {
-    name: 'AC Infinity 2-Tier Propagation Shelf (36" × 24")',
-    tiers: 2,
-    traysPerTier: 3,
-    tierSpacingFt: 1.0,
-    bottomShelfFt: 0,
-    insert: 'cells_72',
-    rackType: 'standard',
-    trayLayout: 'side_by_side',
-    desc: 'The center wire shelf of a 36" × 24" × 24" (3x2x2) propagation tent: 3 1020 trays on the tent floor and 3 on the shelf 12" up (6 trays total).'
-  },
-  {
-    name: 'Rootrimmer 5-Level Ebb & Flow Unit',
-    tiers: 5,
-    traysPerTier: 1,
-    tierSpacingFt: 1.0,
-    insert: 'cells_72',
-    rackType: 'ebb_and_flow',
-    trayLayout: 'end_to_end',
-    integratedReservoirL: 60,
-    floodsPerDay: 6,
-    desc: '5 vertical flood levels (5 × 1020 trays) with automated flood manifold & bottom tank'
-  },
-  {
-    name: 'Commercial 4-Tier Ebb & Flow Rack (48" × 24")',
-    tiers: 4,
-    traysPerTier: 2,
-    tierSpacingFt: 1.5,
-    insert: 'cells_50',
-    rackType: 'ebb_and_flow',
-    trayLayout: 'end_to_end',
-    integratedReservoirL: 100,
-    floodsPerDay: 4,
-    desc: 'Heavy-duty 4-tier rack holding 8 total 1020 flood trays for high-throughput ebb & flow'
-  },
-  {
-    name: '5-Tier 1020 Seedling Rack',
-    tiers: 5,
-    traysPerTier: 1,
-    tierSpacingFt: 1.0,
-    insert: 'cells_72',
-    rackType: 'standard',
-    trayLayout: 'end_to_end',
-    desc: 'Standard 5-shelf wire frame holding 5 1020 flat trays for seed starting'
-  },
-  {
-    name: '4-Tier Wire Shelf (48" × 18")',
-    tiers: 4,
-    traysPerTier: 2,
-    tierSpacingFt: 1.5,
-    insert: 'cells_72',
-    rackType: 'standard',
-    trayLayout: 'end_to_end',
-    desc: 'Standard commercial wire shelf holding 8 1020 trays'
-  },
-  {
-    name: '3-Tier Propagation Cart',
-    tiers: 3,
-    traysPerTier: 2,
-    tierSpacingFt: 1.25,
-    insert: 'pots_3_5in_18',
-    rackType: 'standard',
-    trayLayout: 'end_to_end',
-    desc: 'Caster-mounted nursery rack with square pots'
-  }
-];
-
-export function isGrowRack(item: Item): item is EquipmentItem {
-  return item.category === 'equipment' && item.type === 'grow_rack';
+/** A wire shelf unit with seed trays on at least one shelf. */
+export function hasSeedTrays(item: Item): item is EquipmentItem {
+  return isStorageShelf(item) && !!item.rackTiers?.some(t => t.trays > 0);
 }
 
 export function isEbbAndFlowRack(eq: EquipmentItem): boolean {
-  return isGrowRack(eq) && eq.rackType === 'ebb_and_flow';
+  return hasSeedTrays(eq) && eq.rackType === 'ebb_and_flow';
 }
 
-export function getRack1020TrayCount(rack: EquipmentItem): number {
-  const tiers = getRackTiers(rack);
-  return tiers.reduce((sum, t) => sum + (t.trays || 1), 0);
-}
-
-export function createRackTiers(preset: Pick<GrowRackPreset, 'tiers' | 'traysPerTier' | 'insert'>): RackTier[] {
-  return Array.from({ length: preset.tiers }, () => ({
-    trays: preset.traysPerTier,
-    insert: preset.insert,
-    domes: Array(preset.traysPerTier).fill(false),
-    domeVentsOpen: Array(preset.traysPerTier).fill(false),
-    domeHeightsIn: Array(preset.traysPerTier).fill(7)
-  }));
-}
-
-export function getRackTiers(rack: EquipmentItem): RackTier[] {
-  return rack.rackTiers && rack.rackTiers.length > 0 ? rack.rackTiers : [{ trays: 1, insert: 'cells_72' }];
-}
-
-/** How the 1020s sit on a shelf; racks saved before the option existed are end-to-end. */
-export function getRackTrayLayout(rack: Pick<EquipmentItem, 'trayLayout'>): 'side_by_side' | 'end_to_end' {
-  return rack.trayLayout === 'side_by_side' ? 'side_by_side' : 'end_to_end';
-}
-
-/** Short description of a layout for a given number of trays, e.g. 3 trays side by side → 35″ wide × 24″ deep. */
-export function describeTrayLayout(layout: 'side_by_side' | 'end_to_end', traysPerTier: number): string {
-  const dims = getRackDimensions({ trayLayout: layout, rackTiers: createRackTiers({ tiers: 1, traysPerTier, insert: 'cells_72' }) } as EquipmentItem);
-  const across = layout === 'side_by_side' ? '10″ side facing front' : '20″ side facing front';
-  return `${across} · ${traysPerTier} tray${traysPerTier > 1 ? 's' : ''} → ${Math.round(dims.length * 12)}″ wide × ${Math.round(dims.width * 12)}″ deep`;
-}
-
-/** Height of the bottom level off the floor (ft); 0 when the trays sit on the floor. */
-export function getRackBottomShelfFt(rack: Pick<EquipmentItem, 'rackBottomShelfFt'>): number {
-  return Math.max(0, rack.rackBottomShelfFt ?? DEFAULT_BOTTOM_SHELF_FT);
-}
-
-export function getRackTierSpacingFt(rack: EquipmentItem): number {
-  return Math.max(0.5, rack.rackTierSpacingFt || 1.0);
-}
+export const getRackTiers = getShelfTiers;
 
 export function getInsertCellCount(insert: TrayInsertType): number {
   const spec = TRAY_INSERTS[insert];
@@ -200,32 +77,28 @@ export function getInsertCellDimensions(insert: TrayInsertType): Dimensions {
   return { length: side, width: side, height: roundFt(spec.depthIn * IN), unit: 'ft' };
 }
 
-/** Rack footprint and height: the widest shelf's trays plus the frame, shelves stacked at the spacing. */
-export function getRackDimensions(rack: EquipmentItem): Dimensions {
-  const tiers = getRackTiers(rack);
-  const maxTrays = Math.max(1, ...tiers.map(t => t.trays));
-  const isSideBySide = getRackTrayLayout(rack) === 'side_by_side';
-  const trayLenX = isSideBySide ? TRAY_1020.widthFt : TRAY_1020.lengthFt;
-  const trayWidY = isSideBySide ? TRAY_1020.lengthFt : TRAY_1020.widthFt;
-  return {
-    length: roundFt(maxTrays * trayLenX + FRAME_MARGIN_FT * 2),
-    width: roundFt(trayWidY + FRAME_MARGIN_FT * 2),
-    height: roundFt(getRackBottomShelfFt(rack) + tiers.length * getRackTierSpacingFt(rack)),
-    unit: 'ft'
-  };
-}
-
 /** Height of a shelf's surface above the rack's base (ft). */
 export function getTierShelfHeightFt(rack: EquipmentItem, tier: number): number {
-  return getRackBottomShelfFt(rack) + tier * getRackTierSpacingFt(rack);
+  return getShelfSurfacesFt(rack)[tier] ?? 0;
 }
 
-/** Where a shelf sits on its rack: "Top", "Bottom" or "Level N from bottom" (tiers run bottom to top). */
+/** Where a shelf sits on its unit: "Top", "Bottom" or "Level N from bottom" (tiers run bottom to top). */
 export function describeTierLevel(tier: number, tierCount: number): string {
   if (tierCount <= 1) return 'Only shelf';
   if (tier === 0) return 'Bottom';
   if (tier === tierCount - 1) return 'Top';
   return `Level ${tier + 1} from bottom`;
+}
+
+/** A tray's centre from the unit's centre (ft), and its size along the unit's length (dx) and width (dy). */
+export function getTrayPlace(rack: EquipmentItem, tier: number, tray: number): { x: number; y: number; dx: number; dy: number; sideBySide: boolean } {
+  const { cols, sideBySide } = getTrayGrid(rack.dimensions);
+  const trays = Math.max(1, getRackTiers(rack)[tier]?.trays ?? 1);
+  const across = Math.max(1, Math.min(trays, cols));
+  const deep = Math.ceil(trays / across);
+  const dx = sideBySide ? TRAY_SHORT_FT : TRAY_LONG_FT;
+  const dy = sideBySide ? TRAY_LONG_FT : TRAY_SHORT_FT;
+  return { x: ((tray % across) + 0.5 - across / 2) * dx, y: (Math.floor(tray / across) + 0.5 - deep / 2) * dy, dx, dy, sideBySide };
 }
 
 export function getTierCellCount(tier: RackTier): number {
@@ -250,28 +123,15 @@ export function getRackSlotPosition(rack: EquipmentItem, slot: RackSlot): Positi
   const tier = getRackTiers(rack)[slot.tier];
   const spec = TRAY_INSERTS[tier.insert];
   const base = rack.position || { x: 0, y: 0, z: 0 };
-  const isSideBySide = getRackTrayLayout(rack) === 'side_by_side';
-
-  const trayLenX = isSideBySide ? TRAY_1020.widthFt : TRAY_1020.lengthFt;
-  const trayWidY = isSideBySide ? TRAY_1020.lengthFt : TRAY_1020.widthFt;
-  const trayStartX = base.x - (tier.trays * trayLenX) / 2 + slot.tray * trayLenX;
+  const place = getTrayPlace(rack, slot.tier, slot.tray);
 
   const row = Math.floor(slot.cell / spec.cols);
   const col = slot.cell % spec.cols;
 
-  let cellX = 0;
-  let cellY = 0;
-  if (isSideBySide) {
-    // 10.75" side is across X (col: 0..cols-1)
-    // 21.5" side is along Y (row: 0..rows-1)
-    cellX = trayStartX + ((col + 0.5) * trayLenX) / spec.cols;
-    cellY = base.y - trayWidY / 2 + ((row + 0.5) * trayWidY) / spec.rows;
-  } else {
-    // 21.5" side is along X (row: 0..rows-1)
-    // 10.75" side is across Y (col: 0..cols-1)
-    cellX = trayStartX + ((row + 0.5) * trayLenX) / spec.rows;
-    cellY = base.y - trayWidY / 2 + ((col + 0.5) * trayWidY) / spec.cols;
-  }
+  // Rows run along the tray's long side, columns across it
+  const [fx, fy] = place.sideBySide ? [(col + 0.5) / spec.cols, (row + 0.5) / spec.rows] : [(row + 0.5) / spec.rows, (col + 0.5) / spec.cols];
+  const cellX = base.x + place.x + (fx - 0.5) * place.dx;
+  const cellY = base.y + place.y + (fy - 0.5) * place.dy;
 
   return {
     x: roundFt(cellX),
@@ -293,24 +153,22 @@ export function getRackSlotCode(rack: EquipmentItem, slot: RackSlot): string {
   return `S${slot.tier + 1}${tier.trays > 1 ? `T${slot.tray + 1}` : ''}-${getCellLabel(tier.insert, slot.cell)}`;
 }
 
-/** A tray named the way people find it, e.g. "Shelf 1 (Bottom), tray 2 of 3 from left". */
+/** A tray named the way people find it, e.g. "Shelf 1 (Bottom), tray 2 of 3". */
 export function describeRackTray(rack: EquipmentItem, tierIndex: number, trayIndex: number): string {
   const tiers = getRackTiers(rack);
   const tier = tiers[tierIndex];
   if (!tier) return 'Unknown shelf';
   const shelf = `Shelf ${tierIndex + 1} (${describeTierLevel(tierIndex, tiers.length)})`;
-  return tier.trays > 1 ? `${shelf}, tray ${trayIndex + 1} of ${tier.trays} from left` : shelf;
+  return tier.trays > 1 ? `${shelf}, tray ${trayIndex + 1} of ${tier.trays}` : shelf;
 }
 
 /** Center of a tray's underside on its shelf, in the rack's container coordinates. */
 export function getRackTrayPosition(rack: EquipmentItem, tierIndex: number, trayIndex: number): Position3D {
-  const tier = getRackTiers(rack)[tierIndex];
   const base = rack.position || { x: 0, y: 0, z: 0 };
-  const trayLenX = getRackTrayLayout(rack) === 'side_by_side' ? TRAY_1020.widthFt : TRAY_1020.lengthFt;
-  const trays = tier?.trays ?? 1;
+  const place = getTrayPlace(rack, tierIndex, trayIndex);
   return {
-    x: roundFt(base.x - (trays * trayLenX) / 2 + (trayIndex + 0.5) * trayLenX),
-    y: base.y,
+    x: roundFt(base.x + place.x),
+    y: roundFt(base.y + place.y),
     z: roundFt((base.z || 0) + getTierShelfHeightFt(rack, tierIndex))
   };
 }
@@ -370,7 +228,7 @@ export function isRackedPlant(item: Item): boolean {
 }
 
 // ---------------------------------------------------------------------------
-// Humidity Dome per 1020 Tray Helpers & Microclimate Physics
+// Humidity Dome per Tray Helpers & Microclimate Physics
 // ---------------------------------------------------------------------------
 
 export function isTrayDomed(rack: EquipmentItem, tierIndex: number, trayIndex: number): boolean {
@@ -430,7 +288,7 @@ export function getTrayMistWetness(rack: EquipmentItem, tierIndex: number, trayI
  */
 export function mistRackTray(rackId: string, items: Item[], tierIndex: number, trayIndex: number, simTime: number): Item[] {
   return items.map(item => {
-    if (item.id === rackId && isGrowRack(item)) {
+    if (item.id === rackId && hasSeedTrays(item)) {
       const rackTiers = getRackTiers(item).map((t, ti) => {
         if (ti !== tierIndex) return t;
         const mistedAt = [...(t.mistedAt || [])];
@@ -447,15 +305,19 @@ export function mistRackTray(rackId: string, items: Item[], tierIndex: number, t
   });
 }
 
-/** The shelf and tray under a point given relative to the rack's footprint center (x along the shelf) and base (height). */
-export function getRackTrayAt(rack: EquipmentItem, alongFt: number, heightFt: number): { tier: number; tray: number } {
-  const tiers = getRackTiers(rack);
-  let tier = 0;
-  tiers.forEach((_, ti) => { if (heightFt >= getTierShelfHeightFt(rack, ti) - 0.05) tier = ti; });
-  const trayAlong = getRackTrayLayout(rack) === 'side_by_side' ? TRAY_1020.widthFt : TRAY_1020.lengthFt;
-  const trays = tiers[tier].trays;
-  const tray = Math.max(0, Math.min(trays - 1, Math.floor((alongFt + (trays * trayAlong) / 2) / trayAlong)));
-  return { tier, tray };
+/** The tray nearest a point given from the unit's footprint centre (along its length and width) and base (height). */
+export function getRackTrayAt(rack: EquipmentItem, alongFt: number, depthFt: number, heightFt: number): { tier: number; tray: number } | null {
+  let best: { tier: number; tray: number; dist: number } | null = null;
+  getRackTiers(rack).forEach((t, tier) => {
+    const rise = heightFt - getTierShelfHeightFt(rack, tier);
+    for (let tray = 0; tray < t.trays; tray++) {
+      const place = getTrayPlace(rack, tier, tray);
+      // A point belongs to the shelf below it before the one above
+      const dist = Math.hypot(alongFt - place.x, depthFt - place.y) + (rise < -0.05 ? 100 - rise : rise * 10);
+      if (!best || dist < best.dist) best = { tier, tray, dist };
+    }
+  });
+  return best;
 }
 
 export interface TrayMicroclimate {
@@ -484,7 +346,7 @@ function calcSimpleVPD(tempF: number, rh: number, lightPPFD: number = 0): number
 }
 
 /**
- * Calculates the exact microclimate inside an individual 1020 tray based on:
+ * Calculates the exact microclimate inside an individual seed tray based on:
  * - Shelf height (tier 0 near floor heat mat vs tier 1 near ceiling lights)
  * - Heat mat conduction
  * - Overhead light PPFD & shelf shading
@@ -525,15 +387,14 @@ export function calculateTrayMicroclimate(params: {
   const ventsOpen = !!tier?.domeVentsOpen?.[trayIndex];
 
   // 1. Height & Heat Mat Gradient:
-  // Tier 0 is at bottom (shelf height ~0.33ft = 4"), receiving 85% conducted warmth from a floor heat mat.
-  // Tier 1 is higher up (~1.18ft), receiving only 20% residual convective warmth.
+  // A shelf near the floor gets 85% conducted warmth from a floor heat mat, higher ones only 20% residual warmth.
   const tierElevationFt = getTierShelfHeightFt(rack, tierIndex);
-  const matShare = tierIndex === 0 ? 0.85 : 0.20;
+  const matShare = tierElevationFt < 0.7 ? 0.85 : 0.20;
   const conductedMatHeatF = (floorHeatMatActive ? floorHeatMatRiseF * matShare : 0) + trayMatRiseF;
 
   // 2. Light distribution by tier height:
-  // Top tier receives direct overhead light; lower tiers receive ~30% PPFD due to shelf shading.
-  const isTopTier = tierIndex === tiers.length - 1;
+  // The highest trays receive direct overhead light; trays below others receive ~30% PPFD due to shading.
+  const isTopTier = !tiers.some((t, i) => i > tierIndex && t.trays > 0);
   const effectivePpfd = isTopTier ? overheadLightPpfd : Math.round(overheadLightPpfd * 0.3);
 
   // 3. Temperature: the mat warms the tray from below. A dome adds nothing on its own; it only traps

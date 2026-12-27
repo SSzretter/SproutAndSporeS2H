@@ -19,7 +19,7 @@ export interface EquipmentActivityInfo {
 
 export function getEquipmentActivity(item: Item, hour: number): EquipmentActivityInfo | null {
   if (item.category !== 'equipment') return null;
-  if (item.type === 'grow_rack' || item.type === 'storage_shelf') return null; // Passive shelving: nothing to run
+  if (item.type === 'storage_shelf') return null; // Passive shelving: nothing to run
   if (!item.powerOn && item.type !== 'co2_bag') return { activity: 'off', label: 'Off' };
 
   if (item.type === 'humidifier' && isReservoirEmpty(item)) return { activity: 'blocked', label: 'Out of water' };

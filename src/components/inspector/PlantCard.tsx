@@ -31,7 +31,7 @@ export const PlantCard: React.FC<ItemSectionProps> = (props) => {
         const growLight = hostItems.find(i => i.category === 'equipment' && i.type === 'grow_light') as EquipmentItem | undefined;
         const photoperiodHours = roomLight ? roomLight.photoperiodHours : getPhotoperiodHours(hostItems);
 
-        // Check if plant is in a grow rack slot with tray microclimate / humidity dome
+        // Check if plant is in a seed tray slot with tray microclimate / humidity dome
         const rack = plant.rackSlot ? hostItems.find(i => i.id === plant.rackSlot!.rackId) as EquipmentItem | undefined : undefined;
         const trayMicro = rack && plant.rackSlot ? calculateTrayMicroclimate({
           rack,

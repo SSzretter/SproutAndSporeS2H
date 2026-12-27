@@ -1,10 +1,10 @@
 import { Dimensions, Position3D, Item, Tent, Room, PlantItem, MushroomItem, EquipmentItem, PersonItem, PetItem } from '../types/sim';
 import { getAttachedPosition } from './equipmentLinks';
 import {
-  createRackTiers, getInsertCellDimensions, getInsertCellVolumeGallons, getRackDimensions, getRackSlotPosition,
-  getRackTiers, GROW_RACK_PRESETS, isGrowRack, isRackedPlant, isValidRackSlot, rackSlotKey, TRAY_INSERTS
+  getInsertCellDimensions, getInsertCellVolumeGallons, getRackSlotPosition,
+  getRackTiers, hasSeedTrays, isRackedPlant, isValidRackSlot, rackSlotKey, TRAY_INSERTS
 } from './growRacks';
-import { getSolidSpans, getStorageShelfDimensions, isStorageShelf } from './shelves';
+import { fitsInside, getSolidSpans, isStorageShelf, migrateShelf, normalizeShelf } from './shelves';
 import { isCeilingMountedProp, isWallMountedProp } from './outdoorProps';
 import { getNutrientCapacityL, getReservoirDimensions, isNutrientReservoir } from './nutrientReservoirs';
 
@@ -79,7 +79,7 @@ export function getDefaultItemDimensions(params: {
       case 'co2_regulator':
         return { length: 0.8, width: 0.8, height: 2.2, unit: 'ft' }; // 20lb aluminum tank + dual gauge solenoid
       case 'co2_bag':
-        return { length: 0.8, width: 0.4, height: 1.3, unit: 'ft' }; // ExHale mycelial CO2 bag
+        return { length: 0.8, width: 0.4, height: 1.3, unit: 'ft' }; // Mycelial CO2 bag
       case 'heat_mat':
         return { length: 1.7, width: 0.8, height: 0.05, unit: 'ft' }; // 10" x 20.75" seedling heat mat
       case 'portable_ac':
@@ -89,11 +89,7 @@ export function getDefaultItemDimensions(params: {
       case 'nutrient_reservoir':
         return getReservoirDimensions(102); // 27 gal tote
       case 'storage_shelf':
-        return { length: 3, width: 2, height: 6, unit: 'ft' }; // SafeRacks 36" x 24" x 72"
-      case 'grow_rack': {
-        const preset = GROW_RACK_PRESETS[0];
-        return getRackDimensions({ rackTiers: createRackTiers(preset), rackTierSpacingFt: preset.tierSpacingFt, rackBottomShelfFt: preset.bottomShelfFt, trayLayout: preset.trayLayout } as EquipmentItem);
-      }
+        return { length: 3, width: 2, height: 6, unit: 'ft' }; // 36" x 24" x 72"
       default:
         return { length: 1.2, width: 1.0, height: 1.0, unit: 'ft' };
     }
@@ -219,7 +215,8 @@ export function computeMushroomDimensions(shroom: MushroomItem): Dimensions {
  * Ensures crops carry a container size and that their overall dimensions reflect
  * current growth. Non-crop items are returned unchanged.
  */
-export function syncItemGeometry<T extends Item>(item: T): T {
+export function syncItemGeometry<T extends Item>(source: T): T {
+  const item = migrateShelf(source);
   if (item.category === 'plant') {
     const plant = item as PlantItem;
     const containerDimensions = plant.containerDimensions || getPlantContainerDimensions(plant.containerType, plant.containerVolumeGallons);
@@ -232,11 +229,8 @@ export function syncItemGeometry<T extends Item>(item: T): T {
     const synced = { ...shroom, containerDimensions };
     return { ...synced, dimensions: computeMushroomDimensions(synced) } as T;
   }
-  if (isGrowRack(item)) {
-    return { ...item, dimensions: getRackDimensions(item) } as T;
-  }
   if (isStorageShelf(item)) {
-    return { ...item, dimensions: getStorageShelfDimensions(item) } as T;
+    return normalizeShelf(item) as T;
   }
   if (isNutrientReservoir(item)) {
     return { ...item, dimensions: getReservoirDimensions(getNutrientCapacityL(item)) } as T;
@@ -245,13 +239,13 @@ export function syncItemGeometry<T extends Item>(item: T): T {
 }
 
 /**
- * Keeps plants sown into grow rack trays in their cells: position, cell size, container type and
+ * Keeps plants sown into seed trays on wire shelves in their cells: position, cell size, container type and
  * root volume all follow the rack's shelf and insert. A plant whose rack is gone, whose slot no
  * longer exists (shelf removed, insert changed) or that shares a slot with another plant is
  * unlinked and set down on the floor where it stood.
  */
 export function syncRackedPlants(items: Item[]): Item[] {
-  const racks = new Map(items.filter(isGrowRack).map(r => [r.id, r]));
+  const racks = new Map(items.filter(hasSeedTrays).map(r => [r.id, r]));
   if (racks.size === 0 && !items.some(isRackedPlant)) return items;
   const taken = new Set<string>();
   return items.map(item => {
@@ -636,6 +630,7 @@ export function snapItemPlacement(item: Item, container: Dimensions, x: number, 
 /** Why an item can't go at `pos` in the room or `tent`, or null when it can. People and pets move, so they never block. */
 export function getItemPlacementIssue(item: Item, pos: Position3D, room: Room, tent?: Tent): string | null {
   const d = item.dimensions;
+  if (isStorageShelf(item) && !fitsInside(d, (tent ?? room).dimensions)) return `Too big for ${(tent ?? room).name}`;
   const mine = getSolidSpans(item, pos.z);
   const hits = (x: number, y: number, spans: Array<[number, number]>, o: Dimensions) =>
     mine.some(([a, b]) => spans.some(([lo, hi]) => lo < b - 0.02 && a < hi - 0.02)) &&

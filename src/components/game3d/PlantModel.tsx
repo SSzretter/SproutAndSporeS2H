@@ -57,7 +57,7 @@ function Pot({ plant }: { plant: PlantItem }) {
   }
 
   if (type === 'tray_cell' || type === 'tray_pot') {
-    // Square cell / pot standing in a rack's 1020 tray
+    // Square cell / pot standing in a seed tray
     return (
       <group>
         <mesh position={[0, h / 2, 0]}>

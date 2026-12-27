@@ -1,7 +1,7 @@
 import { EquipmentItem, Item, Position3D, Room, Tent } from '../types/sim';
 import { inferInlineFanDuctSize, INLINE_FAN_SPECS } from './equipmentCatalog';
 import { pruneFeedTargets } from './nutrientReservoirs';
-import { describeRackTray, getRackTiers, getRackTrayPosition, isGrowRack } from './growRacks';
+import { describeRackTray, getRackTiers, getRackTrayPosition, hasSeedTrays } from './growRacks';
 
 /**
  * Equipment connections — what is piped into, sitting under, or wrapped around what.
@@ -51,7 +51,7 @@ export function isHeatMat(item: Item): item is EquipmentItem {
 
 /**
  * Plant pots and mushroom containers can sit on a mat; humidifiers can have one wrapped around them.
- * A plant in a rack cell can't: the mat goes under its whole 1020 tray instead (a rack_tray target).
+ * A plant in a rack cell can't: the mat goes under its whole seed tray instead (a rack_tray target).
  */
 export function canHeatMatAttachTo(item: Item): boolean {
   if (item.category === 'plant' && item.rackSlot) return false;
@@ -68,7 +68,7 @@ export function getHeatMatTarget(mat: Item, containerItems: Item[], tent?: Tent)
   if (!isHeatMat(mat) || !mat.attachedToId) return null;
   if (tent && mat.attachedToId === tent.id) return { kind: 'tent_floor', tent };
   const item = containerItems.find(i => i.id === mat.attachedToId && i.id !== mat.id);
-  if (item && isGrowRack(item)) {
+  if (item && hasSeedTrays(item)) {
     const slot = mat.attachedRackTray;
     const tier = slot && getRackTiers(item)[slot.tier];
     return slot && tier && slot.tray >= 0 && slot.tray < tier.trays ? { kind: 'rack_tray', rack: item, tier: slot.tier, tray: slot.tray } : null;
@@ -139,7 +139,7 @@ export function getRootZoneHeat(target: Item, containerItems: Item[], tentId?: s
 }
 
 /**
- * A mat on the floor under a grow rack: lying loose, or under the tent's floor tray (any target that is
+ * A mat on the floor under a wire shelf with seed trays: lying loose, or under the tent's floor tray (any target that is
  * not an item here). It warms the bottom shelf most and the shelves above a little (growRacks).
  */
 export function isRackFloorHeatMat(mat: Item, containerItems: Item[]): mat is EquipmentItem {
@@ -191,13 +191,13 @@ export function withHeatMatPlacement(mat: EquipmentItem, value: string): Equipme
   return next;
 }
 
-/** Every place a mat can go in a container: the tent floor, each grow rack tray (bottom shelf first), pots and humidifiers. */
+/** Every place a mat can go in a container: the tent floor, each seed tray (bottom shelf first), pots and humidifiers. */
 export function getHeatMatOptions(containerItems: Item[], tent?: Tent, selfId?: string): { value: string; label: string }[] {
   const probe = { id: selfId ?? 'probe', category: 'equipment', type: 'heat_mat' } as EquipmentItem;
   const label = (value: string) => describeHeatMatPlacement(getHeatMatTarget(withHeatMatPlacement(probe, value), containerItems, tent));
   const values = [
     ...(tent ? [tent.id] : []),
-    ...containerItems.filter(isGrowRack).flatMap(rack => getRackTiers(rack).flatMap((tier, ti) =>
+    ...containerItems.filter(hasSeedTrays).flatMap(rack => getRackTiers(rack).flatMap((tier, ti) =>
       Array.from({ length: tier.trays }, (_, tr) => [rack.id, ti, tr].join(RACK_TRAY_SEP))
     )),
     ...containerItems.filter(i => i.id !== selfId && canHeatMatAttachTo(i)).map(i => i.id)

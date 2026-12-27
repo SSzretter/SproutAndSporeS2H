@@ -2,7 +2,6 @@ import React from 'react';
 import * as THREE from 'three';
 import { EquipmentItem } from '../../types/sim';
 import { getReservoirLevelL, getReservoirLiters, isReservoirEmpty, getBucketLevelL, getBucketCapacityL, isBucketFull } from '../../utils/equipmentLinks';
-import { getRackTiers, getTierShelfHeightFt, TRAY_1020 } from '../../utils/growRacks';
 import { getNutrientCapacityL, getNutrientLevelL, isNutrientReservoirEmpty } from '../../utils/nutrientReservoirs';
 import { isLightScheduledOn } from '../../utils/roomThermal';
 import { StorageShelfModel } from './StorageShelfModel';
@@ -37,114 +36,8 @@ function HangingCords({ length, width, topY, hangFt }: { length: number; width: 
   );
 }
 
-const noRaycast = () => null;
-
-/**
- * Grow rack: four posts and a top frame, a wire shelf per tier, and a black 1020 tray per slot on it.
- * Only the posts, top frame and tray rims take pointer events, so the plants in the cells stay clickable.
- */
-function GrowRackModel({ eq }: { eq: EquipmentItem }) {
-  const { length: L, width: W, height: H } = eq.dimensions;
-  const tiers = getRackTiers(eq);
-  const post = 0.06;
-  const rim = 0.02;
-  const trayH = TRAY_1020.heightFt;
-  const corners: Array<[number, number]> = [[-L / 2 + post / 2, -W / 2 + post / 2], [L / 2 - post / 2, -W / 2 + post / 2], [-L / 2 + post / 2, W / 2 - post / 2], [L / 2 - post / 2, W / 2 - post / 2]];
-  const isSideBySide = eq.trayLayout === 'side_by_side';
-  const tl = isSideBySide ? TRAY_1020.widthFt : TRAY_1020.lengthFt; // dimension along X
-  const tw = isSideBySide ? TRAY_1020.lengthFt : TRAY_1020.widthFt; // dimension along Z
-
-  return (
-    <group>
-      {corners.map(([x, z], i) => (
-        <mesh key={i} position={[x, H / 2, z]}>
-          <boxGeometry args={[post, H, post]} />
-          <meshStandardMaterial color="#a1a1aa" metalness={0.7} roughness={0.35} />
-        </mesh>
-      ))}
-      {/* Top frame */}
-      {[-1, 1].map(side => (
-        <mesh key={`tf${side}`} position={[0, H - post / 2, side * (W / 2 - post / 2)]}>
-          <boxGeometry args={[L, post, post]} />
-          <meshStandardMaterial color="#a1a1aa" metalness={0.7} roughness={0.35} />
-        </mesh>
-      ))}
-      {tiers.map((tier, ti) => {
-        const y = getTierShelfHeightFt(eq, ti);
-        const trayStart = -(tier.trays * tl) / 2;
-        return (
-          <group key={ti} position={[0, y, 0]}>
-            <mesh position={[0, -0.01, 0]} raycast={noRaycast}>
-              <boxGeometry args={[L - post, 0.02, W - post]} />
-              <meshStandardMaterial color="#d4d4d8" metalness={0.6} roughness={0.5} transparent opacity={0.55} />
-            </mesh>
-            {Array.from({ length: tier.trays }, (_, tr) => {
-              const cx = trayStart + (tr + 0.5) * tl;
-              const hasDome = !!tier.domes?.[tr];
-              const ventsOpen = !!tier.domeVentsOpen?.[tr];
-              const domeH = ((tier.domeHeightsIn?.[tr] || 7) / 12);
-              return (
-                <group key={tr} position={[cx, 0, 0]}>
-                  {/* 1020 Tray Base */}
-                  <mesh position={[0, 0.005, 0]} raycast={noRaycast}>
-                    <boxGeometry args={[tl, 0.01, tw]} />
-                    <meshStandardMaterial color="#18181b" roughness={0.8} />
-                  </mesh>
-                  {/* Tray Rims */}
-                  {[-1, 1].map(side => (
-                    <mesh key={`l${side}`} position={[0, trayH / 2, side * (tw / 2 - rim / 2)]}>
-                      <boxGeometry args={[tl, trayH, rim]} />
-                      <meshStandardMaterial color="#18181b" roughness={0.8} />
-                    </mesh>
-                  ))}
-                  {[-1, 1].map(side => (
-                    <mesh key={`w${side}`} position={[side * (tl / 2 - rim / 2), trayH / 2, 0]}>
-                      <boxGeometry args={[rim, trayH, tw]} />
-                      <meshStandardMaterial color="#18181b" roughness={0.8} />
-                    </mesh>
-                  ))}
-
-                  {/* Optional Translucent Humidity Dome */}
-                  {hasDome && (
-                    <group position={[0, trayH, 0]} raycast={noRaycast}>
-                      {/* Clear plastic dome body */}
-                      <mesh position={[0, domeH / 2, 0]}>
-                        <boxGeometry args={[tl * 0.98, domeH, tw * 0.98]} />
-                        <meshStandardMaterial
-                          color="#e0f2fe"
-                          transparent
-                          opacity={0.32}
-                          roughness={0.15}
-                          metalness={0.1}
-                          side={THREE.DoubleSide}
-                        />
-                      </mesh>
-                      {/* Top rim accent */}
-                      <mesh position={[0, domeH, 0]}>
-                        <boxGeometry args={[tl * 0.88, 0.015, tw * 0.88]} />
-                        <meshStandardMaterial color="#bae6fd" transparent opacity={0.5} roughness={0.2} />
-                      </mesh>
-                      {/* Top adjustable vent dials */}
-                      {[-0.25, 0.25].map((vx, vi) => (
-                        <mesh key={vi} position={[vx * tl, domeH + 0.01, 0]} rotation={[0, ventsOpen ? Math.PI / 4 : 0, 0]}>
-                          <cylinderGeometry args={[0.035, 0.035, 0.015, 8]} />
-                          <meshStandardMaterial color={ventsOpen ? '#38bdf8' : '#71717a'} roughness={0.4} />
-                        </mesh>
-                      ))}
-                    </group>
-                  )}
-                </group>
-              );
-            })}
-          </group>
-        );
-      })}
-    </group>
-  );
-}
-
 /** How an attached heat mat is shown: as a band wrapped around a tank, or faintly under a tent's floor tray. */
-// rack_tray: under one 1020 tray of a grow rack, its long side turned to match the tray's
+// rack_tray: under one seed tray of a wire shelf, its long side turned to match the tray's
 export type HeatMatMount = { kind: 'wrap'; radius: number; height: number } | { kind: 'under_tray' } | { kind: 'rack_tray'; longAlongX: boolean };
 
 /** `faceYaw`: heading (radians about +Y, 0 = +Z) for gear with a front, such as fans. */
@@ -155,8 +48,6 @@ export function EquipmentModel({ eq, hangFt = 0, matMount, simHour = 12, faceYaw
   const isLit = on && (eq.type !== 'grow_light' || isLightScheduledOn(simHour, eq.schedule));
 
   switch (eq.type) {
-    case 'grow_rack':
-      return <GrowRackModel eq={eq} />;
     case 'storage_shelf':
       return <StorageShelfModel eq={eq} />;
     case 'nutrient_reservoir': {

@@ -27,7 +27,7 @@ import { HoseModel, ExhaustDuctModel, FeedLinesModel } from './HoseModel';
 import { getEquipmentActivity, EquipmentActivity } from '../../utils/equipmentStatus';
 import { getDuctTargetTent, getHeatMatTarget, getRackTrayMatRiseF, hasRackFloorHeatMat } from '../../utils/equipmentLinks';
 import { isLightScheduledOn } from '../../utils/roomThermal';
-import { calculateTrayMicroclimate, getRackTiers, getRackTrayLayout, getTierShelfHeightFt, isGrowRack, isTrayWet, TRAY_1020 } from '../../utils/growRacks';
+import { calculateTrayMicroclimate, getRackTiers, getTierShelfHeightFt, getTrayPlace, hasSeedTrays, isTrayWet, SEED_TRAY } from '../../utils/growRacks';
 
 export type { Doorway } from './EnvironmentModels';
 export type { PlayerState } from './CharacterModels';
@@ -375,7 +375,7 @@ function ItemNode({
     const matTarget = getHeatMatTarget(item, tent ? tent.items : room.items, tent);
     const matMount: HeatMatMount | undefined = !matTarget ? undefined
       : matTarget.kind === 'tent_floor' ? { kind: 'under_tray' }
-      : matTarget.kind === 'rack_tray' ? { kind: 'rack_tray', longAlongX: getRackTrayLayout(matTarget.rack) !== 'side_by_side' }
+      : matTarget.kind === 'rack_tray' ? { kind: 'rack_tray', longAlongX: !getTrayPlace(matTarget.rack, matTarget.tier, matTarget.tray).sideBySide }
       : matTarget.kind === 'item' && matTarget.wrapped ? { kind: 'wrap', radius: matTarget.item.dimensions.length / 2, height: matTarget.item.dimensions.height }
       : undefined;
     model = <EquipmentModel eq={item as EquipmentItem} hangFt={ceilingMounted ? hangFt : 0} matMount={matMount} simHour={hour} faceYaw={faceYaw} />;
@@ -1065,9 +1065,8 @@ function buildWorldLabels(
     const climate = (tent ?? room).climate;
     const floorHeatMatActive = hasRackFloorHeatMat(items);
     for (const rack of items) {
-      if (!isGrowRack(rack)) continue;
+      if (!hasSeedTrays(rack)) continue;
       const [rx, ry, rz] = itemWorldPosition(rack, room, tent);
-      const trayAlong = getRackTrayLayout(rack) === 'side_by_side' ? TRAY_1020.widthFt : TRAY_1020.lengthFt;
       getRackTiers(rack).forEach((tier, ti) => {
         for (let tr = 0; tr < tier.trays; tr++) {
           if (!tier.domes?.[tr]) continue;
@@ -1076,11 +1075,12 @@ function buildWorldLabels(
             trayMatRiseF: getRackTrayMatRiseF(rack.id, ti, tr, items),
             overheadLightPpfd: tent ? climate.lightPPFD : lightAt(rack).ppfd, hasWetMedia: isTrayWet(rack, items, ti, tr), simTime
           });
-          const domeTop = getTierShelfHeightFt(rack, ti) + TRAY_1020.heightFt + (tier.domeHeightsIn?.[tr] || 7) / 12;
+          const domeTop = getTierShelfHeightFt(rack, ti) + SEED_TRAY.heightFt + (tier.domeHeightsIn?.[tr] || 7) / 12;
+          const place = getTrayPlace(rack, ti, tr);
           const tempC = ((micro.tempF - 32) * 5) / 9;
           labels.push({
             id: `dome-${rack.id}-${ti}-${tr}`,
-            position: [rx - (tier.trays * trayAlong) / 2 + (tr + 0.5) * trayAlong, ry + domeTop + 0.05, rz],
+            position: [rx + place.x, ry + domeTop + 0.05, rz + place.y],
             text: '',
             variant: 'dome',
             stats: [

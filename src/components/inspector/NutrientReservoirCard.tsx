@@ -1,7 +1,7 @@
 import React from 'react';
 import { Droplets, FlaskConical, Thermometer } from 'lucide-react';
 import { EquipmentItem, PlantItem, ReservoirFeedTarget } from '../../types/sim';
-import { getRackTiers, isGrowRack } from '../../utils/growRacks';
+import { getRackTiers, hasSeedTrays } from '../../utils/growRacks';
 import {
   adjustToTargets, DEFAULT_NUTRIENT_EC_PPM, DEFAULT_NUTRIENT_PH, describeFeedTargets, getNutrientCapacityL, getNutrientLevelL,
   isNutrientReservoirEmpty, LOW_ROOT_OXYGEN_PCT, mixFreshSolution, RESERVOIR_FED_SYSTEMS, topOffWithWater
@@ -28,7 +28,7 @@ export const NutrientReservoirCard: React.FC<ItemSectionProps & Pick<EquipmentLo
   const log = (title: string, message: string) => onLogJournalEntry?.({ title, message, type: 'action', category: 'care' });
 
   // Feed lines: a rack's line can reach every shelf or chosen shelves; plants get their own line
-  const racks = locations.flatMap(l => l.items.filter(isGrowRack).map(rack => ({ rack, where: l.name })));
+  const racks = locations.flatMap(l => l.items.filter(hasSeedTrays).map(rack => ({ rack, where: l.name })));
   const plants = locations.flatMap(l => l.items
     .filter((i): i is PlantItem => i.category === 'plant' && !i.rackSlot && !i.isHarvested)
     .map(plant => ({ plant, where: l.name })));
@@ -199,7 +199,7 @@ export const NutrientReservoirCard: React.FC<ItemSectionProps & Pick<EquipmentLo
           <span className="text-[11px] font-mono text-sky-300">{describeFeedTargets(eq, roomItems)}</span>
         </div>
         {racks.length === 0 && plants.length === 0 && (
-          <span className="text-[11px] text-zinc-500 block">Nothing in this room to connect: add a grow rack or hydro plants.</span>
+          <span className="text-[11px] text-zinc-500 block">Nothing in this room to connect: add a wire shelf with seed trays, or hydro plants.</span>
         )}
         {racks.map(({ rack, where }) => {
           const shelves = getRackTiers(rack).length;
@@ -211,7 +211,7 @@ export const NutrientReservoirCard: React.FC<ItemSectionProps & Pick<EquipmentLo
                 {rack.name}: every shelf <span className="font-normal text-zinc-500">({where})</span>
               </label>
               <div className="flex flex-wrap gap-1.5 pl-5">
-                {Array.from({ length: shelves }, (_, i) => (
+                {getRackTiers(rack).map((t, i) => t.trays > 0 && (
                   <label key={i} className="flex items-center gap-1 text-[10px] text-zinc-400">
                     <input type="checkbox" className="accent-sky-500" checked={shelfFed(rack.id, i)} onChange={() => toggleShelf(rack.id, i, shelves)} />
                     Shelf {i + 1}

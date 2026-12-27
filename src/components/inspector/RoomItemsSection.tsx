@@ -1,4 +1,4 @@
-import { getShelfCount } from '../../utils/shelves';
+import { describeShelfCount } from '../../utils/shelves';
 import React from 'react';
 import { Box, Sprout, Flower2, Zap, Wind, Droplets, Sun, Trash2, Plus, ChevronRight, Flame, User, Dog, Cat } from 'lucide-react';
 import { Room, Tent, Item, PlantItem, MushroomItem, EquipmentItem, PersonItem, PetItem } from '../../types/sim';
@@ -158,7 +158,7 @@ export const RoomItemsSection: React.FC<InspectorContext & Pick<RoomLocals, 'fil
                 else if (eq.type === 'humidifier' || eq.type === 'dehumidifier') icon = <Droplets className="w-5 h-5 text-cyan-400" />;
                 else if (eq.type === 'heater') icon = <Flame className="w-5 h-5 text-amber-400" />;
                 else icon = <Zap className="w-5 h-5 text-teal-400" />;
-                details = eq.type === 'storage_shelf' ? `${getShelfCount(eq)} shelves` : eq.powerOn ? `● Active (${eq.powerWatts}W)` : `○ Standby (${eq.powerWatts}W)`;
+                details = eq.type === 'storage_shelf' ? describeShelfCount(eq) : eq.powerOn ? `● Active (${eq.powerWatts}W)` : `○ Standby (${eq.powerWatts}W)`;
               }
 
               return (

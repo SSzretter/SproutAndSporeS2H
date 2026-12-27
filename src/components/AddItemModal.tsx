@@ -1,5 +1,5 @@
 import { ShelfConfigFields } from './inspector/ShelfConfigFields';
-import { getStorageShelfDimensions, SHELF_PRESETS, ShelfConfig } from '../utils/shelves';
+import { fitsInside, getShelfHeightsIn, setShelfTrays, SHELF_PRESETS, shelfForTent, shelfFromPreset } from '../utils/shelves';
 import React, { useState } from 'react';
 import { 
   X, 
@@ -50,8 +50,7 @@ import {
   CultivationSystemType,
   ContainerType,
   GrowingMedium,
-  NutrientProgram,
-  TrayInsertType
+  NutrientProgram
 } from '../types/sim';
 import { ROLE_METADATA, getDefaultNpcInventory, getDefaultWorkerSettings, PERSON_ACTIVITY_SPECS } from '../utils/npcWorker';
 import { calculateVPD } from '../utils/physics';
@@ -62,13 +61,12 @@ import { DEFAULT_MAT_THERMOSTAT_F, getHeatMatOptions, withHeatMatPlacement, getD
 import { INLINE_FAN_SPECS, INLINE_FAN_DUCT_SIZES } from '../utils/equipmentCatalog';
 import { getPortableAcBtu, DEFAULT_REGISTER_CFM } from '../utils/roomThermal';
 import { DEFAULT_STAGE_DURATIONS, DEFAULT_STAGE_REQUIREMENTS, formatSimDateTime, HOP_CULTIVARS, PEPPER_CULTIVARS, getPlantTargetSize, getContainerSizeFactor } from '../utils/plantLifecycle';
-import { getDefaultItemDimensions, getDefaultSpatialPosition } from '../utils/spatial';
+import { getDefaultItemDimensions, getDefaultSpatialPosition, getPlantContainerDimensions } from '../utils/spatial';
 import { generateSeedTraits, generateSporeTraits, getGeneticTier, SeedGeneticTraits, SporeGeneticTraits } from '../utils/genetics';
 import {
-  createRackTiers, getFreeRackSlots, getInsertCellCount, getInsertCellDimensions, getInsertCellVolumeGallons, getRackCapacity,
-  getRackDimensions, getRackSlotCode, getRackTiers, GROW_RACK_PRESETS, describeTrayLayout, DEFAULT_BOTTOM_SHELF_FT, isGrowRack, isEbbAndFlowRack, getRack1020TrayCount, TRAY_INSERTS, TRAY_INSERT_TYPES, describeTierLevel
+  getFreeRackSlots, getInsertCellDimensions, getInsertCellVolumeGallons, getRackCapacity,
+  getRackSlotCode, getRackTiers, hasSeedTrays, TRAY_INSERTS, describeTierLevel
 } from '../utils/growRacks';
-import { CommitNumberInput } from './CommitNumberInput';
 import {
   DEFAULT_NUTRIENT_EC_PPM, DEFAULT_NUTRIENT_PH, getReservoirDimensions, NUTRIENT_RESERVOIR_PRESETS, RESERVOIR_FED_SYSTEMS
 } from '../utils/nutrientReservoirs';
@@ -76,7 +74,7 @@ import {
 interface AddItemModalProps {
   room: Room;
   targetTentId?: string | null;
-  targetRackId?: string | null; // Open on the Plant tab, sowing into this grow rack
+  targetRackId?: string | null; // Open on the Plant tab, sowing into this wire shelf's seed trays
   isOpen: boolean;
   simTime?: number;
   onClose: () => void;
@@ -113,7 +111,7 @@ export const AddItemModal: React.FC<AddItemModalProps> = ({
     }
   }, [targetTentId, isOpen]);
 
-  // Sowing into a grow rack: which rack, shelf ('all' = every shelf), tray ('all' = every tray), how many
+  // Sowing into seed trays: which wire shelf unit, shelf ('all' = every shelf), tray ('all' = every tray), how many
   const [plantRackId, setPlantRackId] = useState('');
   const [plantRackTier, setPlantRackTier] = useState<number | 'all'>('all');
   const [plantRackTray, setPlantRackTray] = useState<number | 'all'>('all');
@@ -191,23 +189,13 @@ export const AddItemModal: React.FC<AddItemModalProps> = ({
 
   // Equipment Form State
   const [eqType, setEqType] = useState<EquipmentType>('grow_light');
-  const [shelfPreset, setShelfPreset] = useState(0);
-  const [shelfConfig, setShelfConfig] = useState<ShelfConfig>({ shelfCount: SHELF_PRESETS[0].shelves });
+  const [shelfDraft, setShelfDraft] = useState<{ for: string; shelf: EquipmentItem } | null>(null); // Wire shelf being set up for a destination
   const [eqName, setEqName] = useState('Pro-Quantum 240W LED');
   const [eqWatts, setEqWatts] = useState(240);
   const [eqHoseTentId, setEqHoseTentId] = useState(''); // Room-level humidifier / CO2 controller ducted into a tent by hose
   const [eqDuctSize, setEqDuctSize] = useState<InlineFanDuctSize>(6); // Inline fan duct / port diameter
   const [eqExhaustTo, setEqExhaustTo] = useState<'room' | 'outdoors'>('room'); // Where an exhaust fan's duct discharges
   const [eqMatTargetId, setEqMatTargetId] = useState(''); // Heat mat: tent floor tray or the item it sits under / wraps
-  const [rackTierCount, setRackTierCount] = useState(GROW_RACK_PRESETS[0].tiers); // Grow rack shelves
-  const [rackTraysPerTier, setRackTraysPerTier] = useState(GROW_RACK_PRESETS[0].traysPerTier);
-  const [rackSpacingFt, setRackSpacingFt] = useState(GROW_RACK_PRESETS[0].tierSpacingFt);
-  const [rackBottomShelfFt, setRackBottomShelfFt] = useState(GROW_RACK_PRESETS[0].bottomShelfFt ?? DEFAULT_BOTTOM_SHELF_FT);
-  const [rackInsert, setRackInsert] = useState<TrayInsertType>(GROW_RACK_PRESETS[0].insert);
-  const [rackType, setRackType] = useState<'standard' | 'ebb_and_flow'>(GROW_RACK_PRESETS[0].rackType || 'standard');
-  const [rackTrayLayout, setRackTrayLayout] = useState<'side_by_side' | 'end_to_end'>(GROW_RACK_PRESETS[0].trayLayout || 'side_by_side');
-  const [rackIntegratedResL, setRackIntegratedResL] = useState(GROW_RACK_PRESETS[0].integratedReservoirL || 60);
-  const [rackFloodsPerDay, setRackFloodsPerDay] = useState(GROW_RACK_PRESETS[0].floodsPerDay || 6);
   const [resLiters, setResLiters] = useState(NUTRIENT_RESERVOIR_PRESETS[1].liters); // Nutrient reservoir tank size
   const [resPumpMode, setResPumpMode] = useState<'flood' | 'continuous'>('flood');
   const [resFeedIds, setResFeedIds] = useState<string[] | null>(null); // null = every rack and unfed hydro plant here
@@ -498,15 +486,15 @@ export const AddItemModal: React.FC<AddItemModalProps> = ({
   const roomWideItems = roomLocations.flatMap(l => l.items);
   const alreadyFed = (id: string) => roomWideItems.some(i => i.category === 'equipment' && i.type === 'nutrient_reservoir' && (i.feedTargets ?? []).some(t => t.id === id));
   const reservoirFeedOptions = roomLocations.flatMap(l => [
-    ...l.items.filter(isGrowRack).map(r => ({ id: r.id, local: l.id === selectedDestinationTentId, label: `${r.name} (every shelf) · ${l.name}` })),
+    ...l.items.filter(hasSeedTrays).map(r => ({ id: r.id, local: l.id === selectedDestinationTentId, label: `${r.name} (every shelf) · ${l.name}` })),
     ...l.items
       .filter((i): i is PlantItem => i.category === 'plant' && !i.rackSlot && !!i.systemType && RESERVOIR_FED_SYSTEMS.includes(i.systemType))
       .map(p => ({ id: p.id, local: l.id === selectedDestinationTentId, label: `${p.name} (${(p.systemType || '').replace(/_/g, ' ')}) · ${l.name}` }))
   ]);
   const reservoirFeedIds = resFeedIds ?? reservoirFeedOptions.filter(o => o.local && !alreadyFed(o.id)).map(o => o.id);
 
-  // Grow racks in the chosen destination, and the free cells the plant form would sow into
-  const destinationRacks = destinationItems.filter(isGrowRack);
+  // Wire shelves with seed trays in the chosen destination, and the free cells the plant form would sow into
+  const destinationRacks = destinationItems.filter(hasSeedTrays);
   const sowRack = destinationRacks.find(r => r.id === plantRackId);
   const sowTiers = sowRack ? getRackTiers(sowRack) : [];
   const sowTier = plantRackTier !== 'all' && plantRackTier < sowTiers.length ? plantRackTier : undefined;
@@ -515,7 +503,45 @@ export const AddItemModal: React.FC<AddItemModalProps> = ({
   const sowSlots = freeSowSlots.slice(0, plantSowCount === null ? freeSowSlots.length : Math.max(0, Math.min(freeSowSlots.length, plantSowCount)));
 
   // Portable A/Cs and supply registers condition the room itself, not a tent
-  const roomOnlyEquipment = eqType === 'portable_ac' || eqType === 'hvac_register';
+  const isRoomOnly = (type: EquipmentType) => type === 'portable_ac' || type === 'hvac_register';
+  const roomOnlyEquipment = isRoomOnly(eqType);
+
+  // Options that can't go in the chosen tent are greyed out
+  const fits = (d: Dimensions) => !destinationTent || fitsInside(d, destinationTent.dimensions);
+  const equipmentFits = (type: EquipmentType) => {
+    if (type === 'storage_shelf' || type === 'grow_light') return true; // made to the tent's size
+    if (type === 'nutrient_reservoir') return NUTRIENT_RESERVOIR_PRESETS.some(p => fits(getReservoirDimensions(p.liters)));
+    if (type === 'exhaust_fan') return INLINE_FAN_DUCT_SIZES.some(s => fits(INLINE_FAN_SPECS[s].dimensions));
+    return fits(getDefaultItemDimensions({ category: 'equipment', type }));
+  };
+
+  const plainShelf: EquipmentItem = {
+    id: 'draft', name: 'Wire Shelf', category: 'equipment', type: 'storage_shelf', powerOn: true, powerWatts: 0, setting: 0,
+    shelfCasters: false, dimensions: { length: 3, width: 2, height: 6, unit: 'ft' }
+  };
+  const shelf = shelfDraft?.for === selectedDestinationTentId ? shelfDraft.shelf
+    : destinationTent ? shelfForTent(plainShelf, destinationTent.dimensions) : shelfFromPreset(plainShelf, SHELF_PRESETS[0]);
+  const setShelf = (next: EquipmentItem) => setShelfDraft({ for: selectedDestinationTentId, shelf: next });
+  const inches = (d: Dimensions) => [d.length, d.width, d.height].map(v => `${Math.round(v * 120) / 10}″`).join(' × ');
+
+  const equipmentDims = eqType === 'storage_shelf' ? shelf.dimensions
+    : eqType === 'nutrient_reservoir' ? getReservoirDimensions(resLiters)
+    : eqType === 'exhaust_fan' ? INLINE_FAN_SPECS[eqDuctSize].dimensions
+    : getDefaultItemDimensions({ category: 'equipment', type: eqType });
+  const equipmentTooBig = eqType !== 'grow_light' && !fits(equipmentDims);
+
+  // A plant's pot plus the size it starts at
+  const potFits = (type: ContainerType, gallons: number) => fits(getPlantContainerDimensions(type, gallons));
+  const newPlantSize = getPlantTargetSize(
+    { species: plantSpecies, stage: plantStage, propagationType, stageProgress: plantStage === 'germination' || plantStage === 'rooting' ? 0 : 15 } as PlantItem,
+    getContainerSizeFactor(containerVolume)
+  );
+  const potDims = getPlantContainerDimensions(containerType, containerVolume);
+  const plantTooBig = sowRack || !destinationTent ? null
+    : !fits(potDims) ? `This pot (${inches(potDims)}) doesn't fit in ${destinationTent.name}.`
+    : !fits({ ...potDims, height: potDims.height + newPlantSize.heightInches / 12 }) ? `At this stage it's too tall for ${destinationTent.name}.`
+    : null;
+  const mushroomFits = (type: MushroomItem['containerType']) => fits(getDefaultItemDimensions({ category: 'mushroom', containerType: type }));
 
   const handleCreateEquipment = () => {
     const targetDims = selectedDestinationTentId && selectedDestinationTentId !== 'room' 
@@ -583,25 +609,12 @@ export const AddItemModal: React.FC<AddItemModalProps> = ({
       newEq.dimensions = getReservoirDimensions(resLiters);
     }
     if (eqType === 'storage_shelf') {
-      const preset = SHELF_PRESETS[shelfPreset];
-      Object.assign(newEq, shelfConfig, { powerWatts: 0, setting: 0 });
-      newEq.dimensions = getStorageShelfDimensions({ ...newEq, dimensions: { length: preset.lengthFt, width: preset.widthFt, height: 6, unit: 'ft' } });
+      Object.assign(newEq, { powerWatts: 0, setting: 0, dimensions: shelf.dimensions, shelfHeightsIn: getShelfHeightsIn(shelf), shelfCasters: shelf.shelfCasters, rackTiers: shelf.rackTiers });
     }
-    if (eqType === 'grow_rack') {
-      newEq.rackType = rackType;
-      newEq.trayLayout = rackTrayLayout;
-      newEq.powerWatts = rackType === 'ebb_and_flow' ? 25 : 0;
-      newEq.setting = rackType === 'ebb_and_flow' ? 100 : 0;
-      newEq.rackTiers = createRackTiers({ tiers: rackTierCount, traysPerTier: rackTraysPerTier, insert: rackInsert });
-      newEq.rackTierSpacingFt = rackSpacingFt;
-      newEq.rackBottomShelfFt = rackBottomShelfFt;
-      if (rackType === 'ebb_and_flow') {
-        newEq.integratedReservoirL = rackIntegratedResL;
-        newEq.ebbFlowIntegratedPump = true;
-        newEq.ebbFlowFloodsPerDay = rackFloodsPerDay;
-        newEq.ebbFlowFloodDurationMin = 15;
-      }
-      newEq.dimensions = getRackDimensions(newEq);
+    if (eqType === 'grow_light' && destinationTent) {
+      // Small tents take a smaller fixture
+      const { length, width } = destinationTent.dimensions;
+      newEq.dimensions = { ...newEq.dimensions, length: Math.min(newEq.dimensions.length, length - 0.2), width: Math.min(newEq.dimensions.width, width - 0.2) };
     }
     // Tank / bucket capacity is an explicit property, sized to fit the unit's body
     if (eqType === 'humidifier') {
@@ -697,7 +710,7 @@ export const AddItemModal: React.FC<AddItemModalProps> = ({
             </div>
             <div>
               <h3 className="text-base font-bold text-zinc-100">Add to Grow Operation</h3>
-              <p className="text-xs text-zinc-400">Choose standard brand tents, crops, or climate gear</p>
+              <p className="text-xs text-zinc-400">Choose tents, crops or climate gear</p>
             </div>
           </div>
           <button
@@ -1606,17 +1619,17 @@ export const AddItemModal: React.FC<AddItemModalProps> = ({
               )}
             </div>
 
-            {/* Grow rack sowing: without a rack here, point to where 1020 trays come from */}
+            {/* Sowing into seed trays: without any here, point to where they come from */}
             {destinationRacks.length === 0 && (() => {
               const racksElsewhere = [
-                ...(selectedDestinationTentId !== 'room' ? room.items.filter(isGrowRack).map(r => ({ rack: r, where: 'room', label: `${room.name} floor` })) : []),
-                ...room.tents.filter(t => t.id !== selectedDestinationTentId).flatMap(t => t.items.filter(isGrowRack).map(r => ({ rack: r, where: t.id, label: t.name })))
+                ...(selectedDestinationTentId !== 'room' ? room.items.filter(hasSeedTrays).map(r => ({ rack: r, where: 'room', label: `${room.name} floor` })) : []),
+                ...room.tents.filter(t => t.id !== selectedDestinationTentId).flatMap(t => t.items.filter(hasSeedTrays).map(r => ({ rack: r, where: t.id, label: t.name })))
               ];
               return (
                 <div className="border border-zinc-800 rounded-xl bg-zinc-950/50 p-3 space-y-2 text-xs">
                   <label className="text-[11px] font-semibold text-zinc-400 block">Plant Into</label>
                   <p className="text-[11px] text-zinc-400">
-                    Its own container (pot, bed, bucket...). To sow 1020 trays of cells or small pots, for ebb &amp; flow or seed starting, the destination needs a <span className="text-zinc-200 font-semibold">Grow Rack</span>.
+                    Its own container (pot, bed, bucket...). To sow many seeds at once, use seed trays on a wire shelf.
                   </p>
                   <div className="flex flex-wrap gap-1.5">
                     {racksElsewhere.map(({ rack, where, label }) => (
@@ -1631,10 +1644,10 @@ export const AddItemModal: React.FC<AddItemModalProps> = ({
                     ))}
                     <button
                       type="button"
-                      onClick={() => { setActiveTab('equipment'); setEqType('grow_rack'); setEqName(GROW_RACK_PRESETS[0].name); setEqWatts(0); }}
+                      onClick={() => { setActiveTab('equipment'); setEqType('storage_shelf'); setEqName('Wire Shelf'); setEqWatts(0); setShelf(getShelfHeightsIn(shelf).reduce((s, _, i) => setShelfTrays(s, i, 'cells_72'), shelf)); }}
                       className="px-2.5 py-1 rounded-lg bg-zinc-800 border border-zinc-700 text-zinc-200 hover:bg-zinc-700 text-[11px]"
                     >
-                      + Add a Grow Rack here
+                      + Add a wire shelf with seed trays
                     </button>
                   </div>
                 </div>
@@ -1699,7 +1712,7 @@ export const AddItemModal: React.FC<AddItemModalProps> = ({
                     </div>
                     {RESERVOIR_FED_SYSTEMS.includes(systemType) && !alreadyFed(sowRack.id) && (
                       <div className="flex items-center justify-between gap-2 text-[10px] text-amber-300 bg-amber-950/40 border border-amber-800/60 rounded-lg px-2 py-1.5">
-                        <span>No nutrient reservoir feeds this rack yet, so its trays won't flood.</span>
+                        <span>No nutrient reservoir feeds this shelf yet, so its trays won't flood.</span>
                         <button
                           type="button"
                           onClick={() => { const preset = NUTRIENT_RESERVOIR_PRESETS[1]; setActiveTab('equipment'); setEqType('nutrient_reservoir'); setEqName(preset.name); setEqWatts(preset.pumpWatts); setResLiters(preset.liters); setResFeedIds(null); }}
@@ -1802,7 +1815,7 @@ export const AddItemModal: React.FC<AddItemModalProps> = ({
                   {/* Container & Volume */}
                   {sowRack ? (
                     <div className="p-2 bg-zinc-900/60 rounded-lg border border-zinc-800 text-[10px] text-zinc-400">
-                      Container comes from the rack: each plant goes in a cell or pot of its shelf's tray insert.
+                      Container comes from the seed trays: each plant goes in a cell or pot of the shelf's tray insert.
                     </div>
                   ) : (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1814,7 +1827,7 @@ export const AddItemModal: React.FC<AddItemModalProps> = ({
                         className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-2.5 py-1.5 text-xs text-zinc-200"
                       >
                         {([
-                          ['fabric_pot', 'Fabric Smart Pot (High Aeration)'],
+                          ['fabric_pot', 'Fabric Pot (High Aeration)'],
                           ['plastic_nursery_pot', 'Plastic Nursery Pot'],
                           ['terracotta_pot', 'Clay Terracotta Pot (Breathable)'],
                           ['raised_bed_cedar', 'Cedar Raised Garden Bed'],
@@ -1824,7 +1837,7 @@ export const AddItemModal: React.FC<AddItemModalProps> = ({
                           ['aeroponic_chamber', 'Aeroponic Mist Chamber'],
                         ] as [ContainerType, string][])
                           .filter(([v]) => getCompatibleContainers(systemType).includes(v))
-                          .map(([v, label]) => <option key={v} value={v}>{label}</option>)}
+                          .map(([v, label]) => <option key={v} value={v} disabled={!potFits(v, containerVolume)}>{label}</option>)}
                       </select>
                     </div>
 
@@ -1851,8 +1864,9 @@ export const AddItemModal: React.FC<AddItemModalProps> = ({
                           <button
                             key={vol}
                             type="button"
+                            disabled={!potFits(containerType, vol)}
                             onClick={() => setContainerVolume(vol)}
-                            className={`px-1.5 py-0.5 rounded text-[10px] font-mono border ${
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-mono border disabled:opacity-35 disabled:cursor-not-allowed ${
                               containerVolume === vol
                                 ? 'bg-emerald-950 border-emerald-500 text-emerald-300'
                                 : 'bg-zinc-900 border-zinc-800 text-zinc-500 hover:text-zinc-300'
@@ -1928,9 +1942,10 @@ export const AddItemModal: React.FC<AddItemModalProps> = ({
               >
                 Cancel
               </button>
+              {plantTooBig && <span className="self-center text-[11px] text-amber-300 mr-auto">{plantTooBig}</span>}
               <button
                 onClick={handleCreatePlant}
-                disabled={!!sowRack && sowSlots.length === 0}
+                disabled={(!!sowRack && sowSlots.length === 0) || !!plantTooBig}
                 className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white shadow-md shadow-emerald-950/40 disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 {sowRack
@@ -1985,9 +2000,9 @@ export const AddItemModal: React.FC<AddItemModalProps> = ({
                   onChange={e => setMushroomContainer(e.target.value as any)}
                   className="w-full bg-zinc-950 border border-zinc-800 focus:border-amber-500 rounded-lg px-3 py-1.5 text-xs text-zinc-200"
                 >
-                  <option value="monotub">Bulk Monotub (High yield)</option>
-                  <option value="fruiting_block">Sawdust Fruiting Block</option>
-                  <option value="grow_bag">Filtered Unicorn Grow Bag</option>
+                  <option value="monotub" disabled={!mushroomFits('monotub')}>Bulk Monotub (High yield)</option>
+                  <option value="fruiting_block" disabled={!mushroomFits('fruiting_block')}>Sawdust Fruiting Block</option>
+                  <option value="grow_bag" disabled={!mushroomFits('grow_bag')}>Filtered Grow Bag</option>
                 </select>
               </div>
             </div>
@@ -2079,7 +2094,8 @@ export const AddItemModal: React.FC<AddItemModalProps> = ({
               </button>
               <button
                 onClick={handleCreateMushroom}
-                className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-xs font-bold text-white shadow-md shadow-amber-950/40"
+                disabled={!mushroomFits(mushroomContainer)}
+                className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-xs font-bold text-white shadow-md shadow-amber-950/40 disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 Inoculate Substrate
               </button>
@@ -2101,17 +2117,18 @@ export const AddItemModal: React.FC<AddItemModalProps> = ({
                   { type: 'dehumidifier', label: 'Dehumidifier' },
                   { type: 'heat_mat', label: 'Root Heat Mat' },
                   { type: 'heater', label: 'Heater' },
-                  { type: 'co2_bag', label: 'CO₂ ExHale Bag' },
+                  { type: 'co2_bag', label: 'CO₂ Mycelium Bag' },
                   { type: 'oscillating_fan', label: 'Air Circulator' },
                   { type: 'portable_ac', label: 'Portable A/C' },
                   { type: 'hvac_register', label: 'HVAC Register' },
-                  { type: 'grow_rack', label: 'Grow Rack (1020s)' },
                   { type: 'storage_shelf', label: 'Wire Shelf' },
                   { type: 'nutrient_reservoir', label: 'Nutrient Reservoir' }
                 ].map(opt => (
                   <button
                     key={opt.type}
                     type="button"
+                    disabled={!!destinationTent && (isRoomOnly(opt.type as EquipmentType) || !equipmentFits(opt.type as EquipmentType))}
+                    title={!destinationTent ? undefined : isRoomOnly(opt.type as EquipmentType) ? 'Goes in the room, not in a tent' : !equipmentFits(opt.type as EquipmentType) ? `Doesn't fit in ${destinationTent.name}` : undefined}
                     onClick={() => {
                       setEqType(opt.type as any);
                       if (opt.type === 'grow_light') {
@@ -2124,7 +2141,7 @@ export const AddItemModal: React.FC<AddItemModalProps> = ({
                         setEqName('Digital CO₂ Solenoid Regulator');
                         setEqWatts(15);
                       } else if (opt.type === 'co2_bag') {
-                        setEqName('ExHale Mycelium CO₂ Bag');
+                        setEqName('Mycelium CO₂ Bag');
                         setEqWatts(0);
                       } else if (opt.type === 'heat_mat') {
                         setEqName('Waterproof Seedling Heat Mat');
@@ -2145,10 +2162,7 @@ export const AddItemModal: React.FC<AddItemModalProps> = ({
                         setEqName('Ceiling Supply Register (Central HVAC)');
                         setEqWatts(0);
                       } else if (opt.type === 'storage_shelf') {
-                        setEqName(SHELF_PRESETS[shelfPreset].name);
-                        setEqWatts(0);
-                      } else if (opt.type === 'grow_rack') {
-                        setEqName(GROW_RACK_PRESETS[0].name);
+                        setEqName('Wire Shelf');
                         setEqWatts(0);
                       } else if (opt.type === 'nutrient_reservoir') {
                         const preset = NUTRIENT_RESERVOIR_PRESETS[1];
@@ -2161,7 +2175,7 @@ export const AddItemModal: React.FC<AddItemModalProps> = ({
                         setEqWatts(500);
                       }
                     }}
-                    className={`py-2 px-2.5 rounded-xl text-xs font-medium border text-center ${
+                    className={`py-2 px-2.5 rounded-xl text-xs font-medium border text-center disabled:opacity-35 disabled:cursor-not-allowed ${
                       eqType === opt.type
                         ? 'bg-blue-950 border-blue-500 text-blue-300'
                         : 'bg-zinc-950 border-zinc-800 text-zinc-400'
@@ -2183,7 +2197,7 @@ export const AddItemModal: React.FC<AddItemModalProps> = ({
                   className="w-full bg-zinc-950 border border-zinc-800 focus:border-blue-500 rounded-lg px-3 py-1.5 text-xs text-zinc-200"
                 />
               </div>
-              {eqType !== 'grow_rack' && eqType !== 'storage_shelf' && <div>
+              {eqType !== 'storage_shelf' && <div>
                 <label className="text-xs font-semibold text-zinc-300 block mb-1">{eqType === 'nutrient_reservoir' ? 'Pump Power (Watts)' : 'Rated Power (Watts)'}</label>
                 <input
                   type="number"
@@ -2205,8 +2219,9 @@ export const AddItemModal: React.FC<AddItemModalProps> = ({
                       <button
                         key={p.name}
                         type="button"
+                        disabled={!fits(getReservoirDimensions(p.liters))}
                         onClick={() => { setEqName(p.name); setEqWatts(p.pumpWatts); setResLiters(p.liters); }}
-                        className={`p-1.5 rounded-lg border text-left ${eqName === p.name ? 'bg-blue-950 border-blue-500 text-blue-200' : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:border-zinc-700'}`}
+                        className={`p-1.5 rounded-lg border text-left disabled:opacity-35 disabled:cursor-not-allowed ${eqName === p.name ? 'bg-blue-950 border-blue-500 text-blue-200' : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:border-zinc-700'}`}
                       >
                         <div className="font-semibold text-[11px] truncate">{p.name}</div>
                         <div className="text-[9px] text-zinc-500">{p.liters} L · {p.pumpWatts} W pump</div>
@@ -2234,7 +2249,7 @@ export const AddItemModal: React.FC<AddItemModalProps> = ({
                 <div>
                   <label className="text-[11px] font-semibold text-zinc-400 block mb-1">Feed Lines To</label>
                   {reservoirFeedOptions.length === 0 ? (
-                    <span className="text-[11px] text-zinc-400 block">No grow racks or hydro plants in this room yet. Connect feed lines later from the reservoir's inspector.</span>
+                    <span className="text-[11px] text-zinc-400 block">No seed trays or hydro plants in this room yet. Connect feed lines later from the reservoir's inspector.</span>
                   ) : (
                     <div className="space-y-1">
                       {reservoirFeedOptions.map(o => (
@@ -2259,224 +2274,32 @@ export const AddItemModal: React.FC<AddItemModalProps> = ({
 
             {eqType === 'storage_shelf' && (
               <div className="space-y-3 bg-zinc-950/60 border border-zinc-800 rounded-xl p-3">
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
-                  {SHELF_PRESETS.map((p, i) => (
-                    <button
-                      key={p.name}
-                      type="button"
-                      onClick={() => {
-                        setShelfPreset(i);
-                        setEqName(p.name);
-                        setShelfConfig({ shelfCount: p.shelves });
-                      }}
-                      className={`p-2 rounded-lg border text-left ${shelfPreset === i ? 'bg-blue-950/80 border-blue-500 text-blue-200' : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:border-zinc-700'}`}
-                    >
-                      <div className="font-semibold text-[11px]">{p.name}</div>
-                    </button>
-                  ))}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                  {[
+                    ...(destinationTent ? [{ label: 'Fit this tent', make: () => shelfForTent({ ...plainShelf, shelfCasters: shelf.shelfCasters }, destinationTent.dimensions) }] : []),
+                    ...SHELF_PRESETS.map(p => ({ label: '', make: () => shelfFromPreset({ ...plainShelf, shelfCasters: shelf.shelfCasters }, p) }))
+                  ].map((p, i) => {
+                    const made = p.make();
+                    const active = inches(made.dimensions) === inches(shelf.dimensions) && getShelfHeightsIn(made).join() === getShelfHeightsIn(shelf).join();
+                    const ok = fits(made.dimensions);
+                    return (
+                      <button
+                        key={i}
+                        type="button"
+                        disabled={!ok}
+                        title={ok ? undefined : `Doesn't fit in ${destinationTent?.name}`}
+                        onClick={() => setShelf(made)}
+                        className={`p-2 rounded-lg border text-left disabled:opacity-35 disabled:cursor-not-allowed ${active ? 'bg-blue-950/80 border-blue-500 text-blue-200' : 'bg-zinc-900 border-zinc-800 text-zinc-300 hover:border-zinc-700'}`}
+                      >
+                        <div className="font-semibold text-[11px]">{p.label || inches(made.dimensions)}</div>
+                        <div className="text-[10px] text-zinc-500">{p.label ? inches(made.dimensions) : `${getShelfHeightsIn(made).length} shelves`}</div>
+                      </button>
+                    );
+                  })}
                 </div>
-                <ShelfConfigFields config={shelfConfig} onChange={setShelfConfig} />
+                <ShelfConfigFields shelf={shelf} onChange={setShelf} trays="unit" />
               </div>
             )}
-
-            {eqType === 'grow_rack' && (() => {
-              const preview = {
-                rackTiers: createRackTiers({ tiers: rackTierCount, traysPerTier: rackTraysPerTier, insert: rackInsert }),
-                rackTierSpacingFt: rackSpacingFt,
-                rackBottomShelfFt: rackBottomShelfFt,
-                trayLayout: rackTrayLayout
-              } as EquipmentItem;
-              const dims = getRackDimensions(preview);
-              const targetDims = (destinationTent || room).dimensions;
-              return (
-                <div className="space-y-3 bg-zinc-950/60 border border-zinc-800 rounded-xl p-3">
-                  <div>
-                    <label className="text-xs font-semibold text-zinc-300 block mb-1">Rack Presets</label>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5">
-                      {GROW_RACK_PRESETS.map(p => (
-                        <button
-                          key={p.name}
-                          type="button"
-                          onClick={() => {
-                            setEqName(p.name);
-                            setRackTierCount(p.tiers);
-                            setRackTraysPerTier(p.traysPerTier);
-                            setRackSpacingFt(p.tierSpacingFt);
-                            setRackBottomShelfFt(p.bottomShelfFt ?? DEFAULT_BOTTOM_SHELF_FT);
-                            setRackInsert(p.insert);
-                            setRackTrayLayout(p.trayLayout || 'end_to_end');
-                            if (p.rackType) setRackType(p.rackType);
-                            if (p.integratedReservoirL) setRackIntegratedResL(p.integratedReservoirL);
-                            if (p.floodsPerDay) setRackFloodsPerDay(p.floodsPerDay);
-                          }}
-                          className={`p-2 rounded-lg border text-left transition-all ${eqName === p.name ? 'bg-blue-950/80 border-blue-500 text-blue-200 ring-1 ring-blue-500' : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:border-zinc-700'}`}
-                        >
-                          <div className="font-semibold text-[11px] truncate">{p.name}</div>
-                          <div className="text-[10px] text-zinc-400 flex items-center justify-between mt-0.5">
-                            <span>{p.tiers} levels · {p.tiers * p.traysPerTier} × 1020 trays</span>
-                            {p.rackType === 'ebb_and_flow' && <span className="text-cyan-400 font-medium">🌊 Flood & Drain</span>}
-                          </div>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* 1020 Tray Orientation */}
-                  <div>
-                    <label className="text-[11px] font-semibold text-zinc-300 block mb-1.5">1020 Tray Orientation on Shelves</label>
-                    <div className="grid grid-cols-2 gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setRackTrayLayout('side_by_side')}
-                        className={`p-2 rounded-lg border text-left text-xs ${rackTrayLayout === 'side_by_side' ? 'bg-zinc-800 border-amber-500 text-amber-300 ring-1 ring-amber-500' : 'bg-zinc-900 border-zinc-800 text-zinc-400'}`}
-                      >
-                        <div className="font-semibold">Side-by-Side</div>
-                        <div className="text-[10px] text-zinc-500">{describeTrayLayout('side_by_side', rackTraysPerTier)}</div>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setRackTrayLayout('end_to_end')}
-                        className={`p-2 rounded-lg border text-left text-xs ${rackTrayLayout === 'end_to_end' ? 'bg-zinc-800 border-amber-500 text-amber-300 ring-1 ring-amber-500' : 'bg-zinc-900 border-zinc-800 text-zinc-400'}`}
-                      >
-                        <div className="font-semibold">End-to-End</div>
-                        <div className="text-[10px] text-zinc-500">{describeTrayLayout('end_to_end', rackTraysPerTier)}</div>
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Rack Operation Mode: Standard vs Ebb & Flow */}
-                  <div>
-                    <label className="text-[11px] font-semibold text-zinc-300 block mb-1.5">Irrigation & Rack Architecture</label>
-                    <div className="grid grid-cols-2 gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setRackType('standard')}
-                        className={`p-2 rounded-lg border text-left text-xs ${rackType === 'standard' ? 'bg-zinc-800 border-emerald-500 text-emerald-300 ring-1 ring-emerald-500' : 'bg-zinc-900 border-zinc-800 text-zinc-400'}`}
-                      >
-                        <div className="font-semibold">Standard Wire Rack</div>
-                        <div className="text-[10px] text-zinc-500">Hand-watered 1020 flats / seed trays</div>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setRackType('ebb_and_flow')}
-                        className={`p-2 rounded-lg border text-left text-xs ${rackType === 'ebb_and_flow' ? 'bg-cyan-950/80 border-cyan-500 text-cyan-200 ring-1 ring-cyan-500' : 'bg-zinc-900 border-zinc-800 text-zinc-400'}`}
-                      >
-                        <div className="font-semibold flex items-center gap-1">🌊 Ebb &amp; Flow Flood Unit</div>
-                        <div className="text-[10px] text-zinc-400">Vertical flood manifold + bottom tank</div>
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Ebb & Flow specific configuration */}
-                  {rackType === 'ebb_and_flow' && (
-                    <div className="p-2.5 rounded-lg bg-cyan-950/30 border border-cyan-800/60 space-y-2">
-                      <div className="flex items-center justify-between text-xs text-cyan-300 font-medium">
-                        <span>🌊 Flood &amp; Drain Specifications</span>
-                        <span className="font-mono text-[11px]">{rackTierCount * rackTraysPerTier} × 1020 Flood Trays</span>
-                      </div>
-                      <div className="grid grid-cols-2 gap-2">
-                        <div>
-                          <label className="text-[10px] font-semibold text-zinc-400 block mb-1">Bottom Reservoir Tank (Liters)</label>
-                          <input
-                            type="number"
-                            min="20"
-                            max="300"
-                            value={rackIntegratedResL}
-                            onChange={e => setRackIntegratedResL(Math.max(10, parseInt(e.target.value) || 60))}
-                            className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-2.5 py-1 text-xs text-zinc-200 font-mono"
-                          />
-                          <span className="text-[9px] text-zinc-500 font-mono">≈ {Math.round(rackIntegratedResL * 0.264)} gallons solution</span>
-                        </div>
-                        <div>
-                          <label className="text-[10px] font-semibold text-zinc-400 block mb-1">Automated Floods / Day</label>
-                          <select
-                            value={rackFloodsPerDay}
-                            onChange={e => setRackFloodsPerDay(parseInt(e.target.value) || 6)}
-                            className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-2.5 py-1 text-xs text-zinc-200"
-                          >
-                            <option value="2">2 × per day (every 12 hrs)</option>
-                            <option value="4">4 × per day (every 6 hrs)</option>
-                            <option value="6">6 × per day (every 4 hrs)</option>
-                            <option value="8">8 × per day (every 3 hrs)</option>
-                          </select>
-                          <span className="text-[9px] text-zinc-500 font-mono">15 min flood duration</span>
-                        </div>
-                      </div>
-                      <p className="text-[10px] text-cyan-400/90 leading-relaxed">
-                        Nutrient pump feeds all {rackTierCount} levels simultaneously. Plants in these 1020 trays get flood-and-drain watering with hydro nutrients (pH 5.8 baseline).
-                      </p>
-                    </div>
-                  )}
-
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                    <div>
-                      <label className="text-[11px] font-semibold text-zinc-400 block mb-1">Levels / Shelves</label>
-                      <CommitNumberInput integer min={1} max={8} value={rackTierCount} onCommit={setRackTierCount}
-                        className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-2.5 py-1.5 text-xs text-zinc-200 font-mono" />
-                    </div>
-                    <div>
-                      <label className="text-[11px] font-semibold text-zinc-400 block mb-1">1020 Trays / Level</label>
-                      <CommitNumberInput integer min={1} max={4} value={rackTraysPerTier} onCommit={setRackTraysPerTier}
-                        className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-2.5 py-1.5 text-xs text-zinc-200 font-mono" />
-                    </div>
-                    <div>
-                      <label className="text-[11px] font-semibold text-zinc-400 block mb-1" title="Height of each level, shelf to shelf. Rack height = 4″ bottom shelf + levels × this.">Level Height (ft)</label>
-                      <CommitNumberInput min={0.5} max={3} step={0.05} value={rackSpacingFt} onCommit={setRackSpacingFt}
-                        className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-2.5 py-1.5 text-xs text-zinc-200 font-mono" />
-                    </div>
-                    <div>
-                      <label className="text-[11px] font-semibold text-zinc-400 block mb-1" title="How high the bottom level sits. 0 = the bottom trays sit on the floor, like the built-in shelf of a propagation tent.">Bottom Level (in)</label>
-                      <CommitNumberInput min={0} max={24} step={0.5} value={Math.round(rackBottomShelfFt * 120) / 10} onCommit={v => setRackBottomShelfFt(v / 12)}
-                        className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-2.5 py-1.5 text-xs text-zinc-200 font-mono" />
-                    </div>
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-zinc-400 bg-zinc-900 p-2.5 rounded-lg border border-zinc-800">
-                    <div>
-                      <span>Physical Dimensions: <strong className="text-zinc-100">{dims.length}′ L × {dims.width}′ W × {dims.height}′ H</strong></span>
-                      <div className="text-[10px] text-zinc-500">({Math.round(dims.length * 12)}″ wide × {Math.round(dims.width * 12)}″ deep × {Math.round(dims.height * 12)}″ high)</div>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <span className={dims.length <= (targetDims.length + 0.1) && dims.width <= (targetDims.width + 0.1) && dims.height <= (targetDims.height + 0.1) ? 'text-emerald-400 font-semibold' : 'text-amber-400 font-semibold'}>
-                        {dims.length <= (targetDims.length + 0.1) && dims.width <= (targetDims.width + 0.1) && dims.height <= (targetDims.height + 0.1)
-                          ? `✓ Fits Destination (${targetDims.length}′ × ${targetDims.width}′ × ${targetDims.height}′)`
-                          : `⚠️ Exceeds Limits (${targetDims.length}′ × ${targetDims.width}′ × ${targetDims.height}′)`}
-                      </span>
-                      {targetDims.length <= 3.2 && targetDims.width <= 2.2 && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEqName('AC Infinity 2-Tier Propagation Shelf (36" × 24")');
-                            setRackTierCount(2);
-                            setRackTraysPerTier(3);
-                            setRackSpacingFt(1.0);
-                            setRackBottomShelfFt(0);
-                            setRackTrayLayout('side_by_side');
-                          }}
-                          className="px-2 py-0.5 rounded bg-emerald-700 hover:bg-emerald-600 text-white text-[10px] font-sans font-bold"
-                        >
-                          Auto-Fit 3x2x2
-                        </button>
-                      )}
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="text-[11px] font-semibold text-zinc-400 block mb-1">1020 Tray Insert (customizable per shelf in inspector)</label>
-                    <select value={rackInsert} onChange={e => setRackInsert(e.target.value as TrayInsertType)}
-                      className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-2.5 py-1.5 text-xs text-zinc-200">
-                      {TRAY_INSERT_TYPES.map(t => (
-                        <option key={t} value={t}>{TRAY_INSERTS[t].label} ({getInsertCellCount(t)} per tray)</option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="text-[10px] text-zinc-400 font-mono flex flex-wrap justify-between gap-2 border-t border-zinc-800 pt-2">
-                    <span className="text-emerald-400 font-semibold">{rackTierCount * rackTraysPerTier} × 1020 trays · {getRackCapacity(preview)} total plant/seed sites</span>
-                    <span>{dims.length}′ L × {dims.width}′ W × {dims.height}′ H</span>
-                  </div>
-                </div>
-              );
-            })()}
 
             {eqType === 'exhaust_fan' && (
               <div>
@@ -2500,12 +2323,13 @@ export const AddItemModal: React.FC<AddItemModalProps> = ({
                     <button
                       key={size}
                       type="button"
+                      disabled={!fits(INLINE_FAN_SPECS[size].dimensions)}
                       onClick={() => {
                         setEqDuctSize(size);
                         setEqName(INLINE_FAN_SPECS[size].name);
                         setEqWatts(INLINE_FAN_SPECS[size].watts);
                       }}
-                      className={`py-1.5 px-2.5 rounded-lg text-xs font-medium border ${
+                      className={`py-1.5 px-2.5 rounded-lg text-xs font-medium border disabled:opacity-35 disabled:cursor-not-allowed ${
                         eqDuctSize === size ? 'bg-blue-950 border-blue-500 text-blue-300' : 'bg-zinc-950 border-zinc-800 text-zinc-400'
                       }`}
                     >
@@ -2573,9 +2397,12 @@ export const AddItemModal: React.FC<AddItemModalProps> = ({
                   {eqType === 'portable_ac' ? 'A portable A/C' : 'An HVAC register'} conditions the whole room: choose the room floor as the destination.
                 </span>
               )}
+              {!roomOnlyEquipment && equipmentTooBig && (
+                <span className="self-center text-[11px] text-amber-300 mr-auto">Doesn't fit in {destinationTent?.name} ({inches(equipmentDims)}).</span>
+              )}
               <button
                 onClick={handleCreateEquipment}
-                disabled={roomOnlyEquipment && selectedDestinationTentId !== 'room'}
+                disabled={(roomOnlyEquipment && selectedDestinationTentId !== 'room') || equipmentTooBig}
                 className="px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-500 text-xs font-bold text-white shadow-md shadow-teal-950/40 disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 Install Device

@@ -2,7 +2,7 @@ import React, { useEffect, useMemo } from 'react';
 import * as THREE from 'three';
 import { EquipmentItem, Room, Tent } from '../../types/sim';
 import { tentWorldOrigin, itemWorldPosition } from './coords';
-import { getRackTiers, getTierShelfHeightFt, isGrowRack, TRAY_1020 } from '../../utils/growRacks';
+import { getRackTiers, getTierShelfHeightFt, hasSeedTrays, SEED_TRAY } from '../../utils/growRacks';
 
 const MIST_HOSE_RADIUS_FT = 0.07; // ~1.7" flexible mist hose
 const CO2_TUBE_RADIUS_FT = 0.02; // ~1/4" CO2 injection tubing
@@ -152,12 +152,12 @@ export function FeedLinesModel({ eq, room, tent }: { eq: EquipmentItem; room: Ro
     if (!found) continue;
     const { item, host } = found;
     const [x, y, z] = itemWorldPosition(item, room, host);
-    if (isGrowRack(item)) {
-      const shelves = getRackTiers(item).length;
+    if (hasSeedTrays(item)) {
       const endX = rx < x ? x - item.dimensions.length / 2 + 0.15 : x + item.dimensions.length / 2 - 0.15;
-      for (let tier = 0; tier < shelves; tier++) {
+      for (const [tier, { trays }] of getRackTiers(item).entries()) {
+        if (trays === 0) continue;
         if (target.tier !== undefined && target.tier !== tier) continue;
-        ends.push({ key: `${item.id}-${tier}`, to: [endX, y + getTierShelfHeightFt(item, tier) + TRAY_1020.heightFt * 0.8, z] });
+        ends.push({ key: `${item.id}-${tier}`, to: [endX, y + getTierShelfHeightFt(item, tier) + SEED_TRAY.heightFt * 0.8, z] });
       }
     } else if (item.category === 'plant') {
       const potH = item.containerDimensions?.height ?? 0.5;

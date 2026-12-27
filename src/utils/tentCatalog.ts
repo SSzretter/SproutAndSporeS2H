@@ -29,8 +29,8 @@ export const TENT_CATALOG: CatalogTentModel[] = [
     poleDiameter: '22mm Steel Poles',
     ventPorts: 'Dual 4" & 6" Cinch Ports',
     weightCapacityLbs: 120,
-    description: 'Horizontal low-profile 36" × 24" × 24" propagation tent with center wire shelf support, accommodating 3 1020 trays on bottom and 3 on top (6 trays total).',
-    recommendedUse: '1020 Seed Starting Trays, Humidity Domes & Clones',
+    description: 'Horizontal low-profile 36" × 24" × 24" propagation tent with center wire shelf support: 3 seed trays on the bottom and 3 on the shelf.',
+    recommendedUse: 'Seed Starting Trays, Humidity Domes & Clones',
     iconColor: 'text-sky-400'
   },
   {

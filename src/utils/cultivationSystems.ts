@@ -22,7 +22,7 @@ export const SYSTEM_COMPATIBILITY: Record<CultivationSystemType, { containers: C
     media: ['hydroton_clay_pebbles', 'rockwool_cubes', 'rockwool_cubes_1in']
   },
   // Plants sit in the flood tray directly, in plastic pots of inert media on the table, or in
-  // 1020 tray cells / pots on a grow rack whose trays flood and drain
+  // Seed tray cells / pots on a wire shelf whose trays flood and drain
   ebb_and_flow: {
     containers: ['flood_drain_tray', 'plastic_nursery_pot', 'tray_cell', 'tray_pot'],
     media: ['hydroton_clay_pebbles', 'rockwool_cubes', 'rockwool_cubes_1in', 'coco_perlite', 'coco_coir']

@@ -39,7 +39,7 @@ export const PlantStageAuditCard: React.FC<ItemSectionProps & Pick<PlantLocals, 
           </span>
         </div>
 
-        {/* Tray Microclimate & Humidity Dome Banner (when plant is placed on a grow rack) */}
+        {/* Tray Microclimate & Humidity Dome Banner (when plant is in a seed tray) */}
         {trayMicro && (
           <div className="p-3 rounded-xl bg-zinc-900 border border-zinc-800 space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -55,7 +55,7 @@ export const PlantStageAuditCard: React.FC<ItemSectionProps & Pick<PlantLocals, 
                 )}
                 <div>
                   <div className="text-xs font-bold text-zinc-200 flex items-center gap-1.5">
-                    <span>1020 Tray Microclimate: {trayMicro.statusLabel}</span>
+                    <span>Seed Tray Microclimate: {trayMicro.statusLabel}</span>
                     {trayMicro.hasDome && (
                       <span className={`text-[10px] font-mono px-1.5 py-0.2 rounded font-semibold ${
                         trayMicro.ventsOpen

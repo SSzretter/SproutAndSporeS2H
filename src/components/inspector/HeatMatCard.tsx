@@ -37,7 +37,7 @@ export const HeatMatCard: React.FC<ItemSectionProps & Pick<EquipmentLocals, 'eq'
                 : target.kind === 'tent_floor'
                   ? `Lies under the catch tray: every pot and container standing in ${target.tent.name} gets part of its heat.`
                   : target.kind === 'rack_tray'
-                    ? `Sits under that 1020 tray on ${target.rack.name}: every cell in it gets the mat's full warmth.`
+                    ? `Sits under that seed tray on ${target.rack.name}: every cell in it gets the mat's full warmth.`
                   : target.wrapped
                     ? `Heats ${target.item.name}'s reservoir water; how fast depends on the water volume and the mat's wattage.`
                     : `Warms ${target.item.name}'s ${target.item.category === 'mushroom' ? 'substrate' : 'root zone'} from below.`}

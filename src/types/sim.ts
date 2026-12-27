@@ -88,10 +88,10 @@ export type ContainerType =
   | 'dwc_reservoir_bucket'// 5-Gallon DWC Deep Water Reservoir Bucket with Net Pot & Air Stone
   | 'flood_drain_tray'    // Hydroponic Ebb & Flow Flood Tray
   | 'aeroponic_chamber'   // Sealed Aeroponic Mist Chamber
-  | 'tray_cell'           // One cell of a 1020 cell insert on a grow rack
-  | 'tray_pot';           // Square pot standing in a 1020 tray on a grow rack
+  | 'tray_cell'           // One cell of a seed tray on a wire shelf
+  | 'tray_pot';           // Square pot standing in a seed tray on a wire shelf
 
-// What sits in a 1020 tray on a grow rack (see TRAY_INSERTS in growRacks.ts)
+// What sits in a seed tray on a wire shelf (see TRAY_INSERTS in growRacks.ts)
 export type TrayInsertType =
   | 'cells_18'      // 18-cell jumbo deep insert (3 × 6)
   | 'cells_24'      // 24-cell insert (4 × 6)
@@ -105,9 +105,9 @@ export type TrayInsertType =
   | 'pots_3_5in_18' // 18 × 3.5" square pots (3 × 6)
   | 'microgreens_mesh'; // 1-site open flood mesh / capillary mat (10" × 20")
 
-/** One shelf of a grow rack (tiers are listed bottom to top). */
+/** The seed trays on one wire shelf (tiers are listed bottom to top). */
 export interface RackTier {
-  trays: number;          // 1020 trays side by side on this shelf
+  trays: number;          // Seed trays on this shelf (0 = a plain shelf)
   insert: TrayInsertType; // Insert used in every tray on this shelf
   domes?: boolean[];      // Per-tray boolean: true if a humidity dome is placed over tray [tr]
   domeVentsOpen?: boolean[]; // Per-tray boolean: true if the humidity dome's top vents are rotated open
@@ -115,13 +115,13 @@ export interface RackTier {
   mistedAt?: number[];      // Per-tray sim time it was last misted (wet surfaces and mist inside the dome)
 }
 
-/** What a nutrient reservoir's pump feeds: a plant, or a grow rack (one shelf, or every shelf when tier is unset). */
+/** What a nutrient reservoir's pump feeds: a plant, or a wire shelf's trays (one shelf, or every shelf when tier is unset). */
 export interface ReservoirFeedTarget {
   id: string;
   tier?: number;
 }
 
-/** Where a plant sits on a grow rack: shelf, tray on that shelf, and cell / pot in the tray (all 0-based). */
+/** Where a plant sits on a wire shelf unit: shelf, tray on that shelf, and cell / pot in the tray (all 0-based). */
 export interface RackSlot {
   rackId: string;
   tier: number;
@@ -208,7 +208,7 @@ export interface PlantItem {
   containerDimensions?: Dimensions; // Physical pot / bed / bucket size (ft), derived from containerType + volume
   growingMedium?: GrowingMedium;
   nutrientProgram?: NutrientProgram;
-  rackSlot?: RackSlot; // Sown into a grow rack tray: position, cell size and container follow the rack
+  rackSlot?: RackSlot; // Sown into a seed tray: position, cell size and container follow the rack
 
   // Real-time Soil & Hydroponic Dynamics:
   soilPh?: number;             // 5.2 - 7.5 (soil optimal 6.2 - 6.8; hydro optimal 5.6 - 6.2)
@@ -278,8 +278,7 @@ export type EquipmentType =
   | 'heat_mat'
   | 'portable_ac'    // Room A/C: removes heat (BTU rating) and moisture, vents its own heat outside
   | 'hvac_register'  // Supply register from the house's central system: heated / cooled air at a CFM
-  | 'grow_rack'      // Multi-tier shelf of 1020 trays; plants sit in its cells (PlantItem.rackSlot)
-  | 'storage_shelf'  // Wire shelf unit on wheels; items and tents stand on its shelves
+  | 'storage_shelf'  // Wire shelf unit: items and tents stand on its shelves, plants grow in its seed trays (PlantItem.rackSlot)
   | 'nutrient_reservoir'; // Tank of nutrient solution with a pump feeding hydro plants / rack shelves (feedTargets)
 
 export type EquipmentControlMode = 'auto' | 'manual' | 'schedule' | 'cycle';
@@ -337,15 +336,11 @@ export interface EquipmentItem {
   coolingCapacityBtu?: number; // Portable A/C rated cooling (BTU/h); defaults from the name ("8,000 BTU")
   registerMode?: 'cool' | 'heat' | 'auto' | 'off'; // HVAC register: what the house system supplies through it
   attachedToId?: string; // Heat mat: the tent id (under its floor tray) or the item it sits under / is wrapped around
-  attachedRackTray?: { tier: number; tray: number }; // Heat mat under one 1020 tray of the grow rack in attachedToId
-  rackTiers?: RackTier[]; // Grow rack: shelves, bottom to top
-  rackTierSpacingFt?: number; // Grow rack: shelf-to-shelf spacing (ft)
-  rackBottomShelfFt?: number; // Grow rack: bottom level's height off the floor (ft); 0 = trays sit on the floor (a tent's built-in shelf). Default 4"
-  shelfCount?: number; // Storage shelf: number of shelves
-  shelfPostSections?: 1 | 2; // Storage shelf: sections per post (1 = half height); default follows shelfCount
-  shelfMiddleIn?: number[]; // Storage shelf: heights (in) of the shelves between bottom and top; default evenly spaced
-  rackType?: 'standard' | 'ebb_and_flow'; // Standard wire shelving vs automated Ebb & Flow flood rack
-  trayLayout?: 'side_by_side' | 'end_to_end'; // Side-by-side (3 trays in 36" width) vs end-to-end
+  attachedRackTray?: { tier: number; tray: number }; // Heat mat under one seed tray of the wire shelf in attachedToId
+  shelfHeightsIn?: number[]; // Wire shelf: height of each shelf off the floor (in), bottom to top; the posts are dimensions.height
+  shelfCasters?: boolean; // Wire shelf: on wheels, which lift its bottom shelf
+  rackTiers?: RackTier[]; // Wire shelf: the seed trays on each shelf, bottom to top
+  rackType?: 'standard' | 'ebb_and_flow'; // Older saves: a wire shelf whose trays flood by themselves
   ebbFlowIntegratedPump?: boolean; // Ebb & Flow rack: integrated submersible flood pump
   ebbFlowFloodsPerDay?: number; // Ebb & Flow rack: automated flood cycles per day
   ebbFlowFloodDurationMin?: number; // Ebb & Flow rack: minutes per flood soak

@@ -1,5 +1,5 @@
 import { CultivationSystemType, Dimensions, EquipmentItem, Item, PlantItem, ReservoirFeedTarget } from '../types/sim';
-import { getRackTiers, isGrowRack } from './growRacks';
+import { getRackTiers, hasSeedTrays } from './growRacks';
 import { TAP_WATER_TEMP_F } from './equipmentLinks';
 import type { SimulationEvent } from './physics';
 
@@ -122,7 +122,7 @@ export function pruneFeedTargets(eq: EquipmentItem, items: Item[]): ReservoirFee
     const target = items.find(i => i.id === t.id);
     if (!target) return false;
     if (t.tier === undefined) return true;
-    return isGrowRack(target) && t.tier < getRackTiers(target).length;
+    return hasSeedTrays(target) && t.tier < getRackTiers(target).length;
   });
 }
 
@@ -135,7 +135,7 @@ function oxygenSaturationPct(waterTempF: number): number {
 export function describeFeedTargets(eq: EquipmentItem, items: Item[]): string {
   const targets = eq.feedTargets ?? [];
   if (targets.length === 0) return 'Nothing connected';
-  const racks = targets.filter(t => items.some(i => i.id === t.id && isGrowRack(i)));
+  const racks = targets.filter(t => items.some(i => i.id === t.id && hasSeedTrays(i)));
   const plants = targets.length - racks.length;
   const parts = [
     ...(racks.length > 0 ? [`${racks.length} rack line${racks.length === 1 ? '' : 's'}`] : []),
@@ -266,7 +266,7 @@ export function stepRoomNutrientReservoirs(
 ): Item[][] {
   const all = containers.flatMap(c => c.items);
   const hasRes = all.some(isNutrientReservoir);
-  const hasEbbRack = all.some(i => isGrowRack(i) && (i as EquipmentItem).rackType === 'ebb_and_flow');
+  const hasEbbRack = all.some(i => hasSeedTrays(i) && (i as EquipmentItem).rackType === 'ebb_and_flow');
   if (!hasRes && !hasEbbRack) return containers.map(c => c.items);
   const { simTime, elapsedMinutes } = params;
   const hours = Math.max(1e-6, elapsedMinutes / 60);
@@ -275,7 +275,7 @@ export function stepRoomNutrientReservoirs(
 
   // Step dedicated Ebb & Flow multi-tier racks with integrated flood cycles
   for (const container of containers) {
-    for (const rack of container.items.filter(i => isGrowRack(i) && (i as EquipmentItem).rackType === 'ebb_and_flow')) {
+    for (const rack of container.items.filter(i => hasSeedTrays(i) && (i as EquipmentItem).rackType === 'ebb_and_flow')) {
       const eq = rack as EquipmentItem;
       const floodsPerDay = eq.ebbFlowFloodsPerDay || 6;
       const floodIntervalMs = (24 / floodsPerDay) * 3600 * 1000;

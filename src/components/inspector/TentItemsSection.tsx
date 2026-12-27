@@ -1,6 +1,7 @@
 import React from 'react';
 import { Box, Sprout, Flower2, Wind, Sun, Trash2, Plus, ChevronRight, User, Dog, Cat, Dna } from 'lucide-react';
 import { Tent, Item, PersonItem, PetItem } from '../../types/sim';
+import { describeShelfCount } from '../../utils/shelves';
 import type { TentSectionProps, TentLocals } from './types';
 
 export const TentItemsSection: React.FC<TentSectionProps & Pick<TentLocals, 'filteredTentItems'>> = (props) => {
@@ -388,7 +389,7 @@ export const TentItemsSection: React.FC<TentSectionProps & Pick<TentLocals, 'fil
                               ? 'bg-emerald-950 text-emerald-300 border-emerald-800' 
                               : 'bg-zinc-800 text-zinc-400 border-zinc-700'
                           }`}>
-                          {item.powerOn ? 'ON' : 'OFF'}
+                          {item.type === 'storage_shelf' ? 'Shelf' : item.powerOn ? 'ON' : 'OFF'}
                         </span>
                         <button
                           type="button"
@@ -405,7 +406,7 @@ export const TentItemsSection: React.FC<TentSectionProps & Pick<TentLocals, 'fil
                     </div>
 
                     <div className="text-[11px] text-zinc-400 mb-2">
-                      {item.powerWatts}W · Setting: {item.setting}%
+                      {item.type === 'storage_shelf' ? describeShelfCount(item) : `${item.powerWatts}W · Setting: ${item.setting}%`}
                     </div>
                   </div>
 

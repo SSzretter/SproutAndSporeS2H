@@ -73,7 +73,7 @@ import { isPlantHarvestable } from '../../utils/plantLifecycle';
 import { carryShelfContents, hasShelves } from '../../utils/shelfPlacement';
 import { isStorageShelf } from '../../utils/shelves';
 import { PendingPlacement, syncRoomRacks } from '../../utils/spatial';
-import { getRackSlotCode, getRackTrayAt, isGrowRack, mistRackTray } from '../../utils/growRacks';
+import { getRackSlotCode, getRackTrayAt, hasSeedTrays, mistRackTray } from '../../utils/growRacks';
 import { getEquipmentActivity } from '../../utils/equipmentStatus';
 import { migrateEquipmentLinks, getReservoirLiters, getReservoirLevelL, isReservoirEmpty, refillReservoir, getBucketCapacityL, getBucketLevelL, isBucketFull, emptyBucket } from '../../utils/equipmentLinks';
 import { 
@@ -1233,7 +1233,7 @@ export const GameWorld: React.FC<GameWorldProps> = ({
     };
   };
 
-  // Mist one grow rack tray: dampens every sown cell's surface and fills its dome with mist
+  // Mist one seed tray: dampens every sown cell's surface and fills its dome with mist
   const mistTray = (rackId: string, tentId: string | undefined, tier: number, tray: number, px: number, py: number) => {
     soundEffects.playWater();
     onUpdateState(prev => {
@@ -1248,7 +1248,7 @@ export const GameWorld: React.FC<GameWorldProps> = ({
       });
       const updatedActiveRoom = updatedRooms.find(r => r.id === activeRId) || updatedRooms[0];
       const rack = [...updatedActiveRoom.items, ...updatedActiveRoom.tents.flatMap(t => t.items)].find(i => i.id === rackId);
-      const code = rack && isGrowRack(rack) ? getRackSlotCode(rack, { rackId, tier, tray, cell: 0 }).split('-')[0] : '';
+      const code = rack && hasSeedTrays(rack) ? getRackSlotCode(rack, { rackId, tier, tray, cell: 0 }).split('-')[0] : '';
       const next: SimulationState = { ...prev, rooms: updatedRooms, room: updatedActiveRoom };
       next.journal = [...prev.journal, {
         id: `j-${Date.now()}`,
@@ -1267,11 +1267,11 @@ export const GameWorld: React.FC<GameWorldProps> = ({
   // ---- 3D scene interactions ----
   const handleSceneClickItem = (item: Item, tentId: string | undefined, worldPos: Vec3, hitPoint?: Vec3) => {
     const [x, , y] = worldPos;
-    // Mist tool on a grow rack: mist the tray that was clicked
-    if (activeTool === 'mist' && isGrowRack(item)) {
-      const [hx, hy] = hitPoint ?? worldPos;
-      const { tier, tray } = getRackTrayAt(item, hx - worldPos[0], hy - worldPos[1]);
-      mistTray(item.id, tentId, tier, tray, x, y);
+    // Mist tool on seed trays: mist the tray that was clicked
+    if (activeTool === 'mist' && hasSeedTrays(item)) {
+      const [hx, hy, hz] = hitPoint ?? worldPos;
+      const at = getRackTrayAt(item, hx - worldPos[0], hz - worldPos[2], hy - worldPos[1]);
+      if (at) mistTray(item.id, tentId, at.tier, at.tray, x, y);
       return;
     }
     // For farming crop actions (watering/feeding/misting/harvesting plants & mushrooms with hotbar tools)
