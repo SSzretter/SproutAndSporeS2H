@@ -20,6 +20,7 @@ import { FollowCamera, OcclusionFader, TENT_USER_DATA, CameraFocus } from './Fol
 import { SceneEnvironment, KeyLight, GrowLightSpot, ShadowManager, ContactShadowDecal, CASTS_SHADOW_USER_DATA } from './SceneFx';
 import { getVpdZone } from '../../utils/physics';
 import { getCropIssues, issueBadgeText } from '../../utils/cropIssues';
+import { createRoomPlantLight } from '../../utils/plantLight';
 import { HoseModel, ExhaustDuctModel, FeedLinesModel } from './HoseModel';
 import { getEquipmentActivity, EquipmentActivity } from '../../utils/equipmentStatus';
 import { getDuctTargetTent, getHeatMatTarget, getRackTrayMatRiseF, hasRackFloorHeatMat } from '../../utils/equipmentLinks';
@@ -940,6 +941,7 @@ function buildWorldLabels(
     });
   }
   const roomItems = [...room.items, ...room.tents.flatMap(t => t.items)];
+  const lightAt = createRoomPlantLight(room, simTime);
   const addBadges = (items: Item[], tent?: Tent) => {
     // Plants in rack trays share one badge per rack (a sown rack holds hundreds of them)
     const rackTallies = new Map<string, { ready: number; issues: Map<string, number>; critical: boolean }>();
@@ -948,7 +950,7 @@ function buildWorldLabels(
       if (item.category === 'plant' && item.rackSlot) {
         const tally = rackTallies.get(item.rackSlot.rackId) ?? { ready: 0, issues: new Map<string, number>(), critical: false };
         if (isCropHarvestReady(item)) tally.ready++;
-        const issues = getCropIssues(item, (tent ?? room).climate, items, !tent && room.environmentType === 'outdoor_garden', roomItems);
+        const issues = getCropIssues(item, (tent ?? room).climate, items, roomItems, tent ? undefined : lightAt(item));
         if (issues.length > 0) {
           const text = issueBadgeText(issues[0]);
           tally.issues.set(text, (tally.issues.get(text) ?? 0) + 1);
@@ -962,7 +964,7 @@ function buildWorldLabels(
       const ready = isCropHarvestReady(item);
       if (ready) labels.push({ id: `ready-${item.id}`, position: [x, top, z], text: '✂', variant: 'badge' });
       // Most severe problem first, with a count of any others (all are listed in the hover tooltip)
-      const issues = getCropIssues(item, (tent ?? room).climate, items, !tent && room.environmentType === 'outdoor_garden', roomItems);
+      const issues = getCropIssues(item, (tent ?? room).climate, items, roomItems, tent ? undefined : lightAt(item));
       if (issues.length > 0) {
         labels.push({
           id: `issue-${item.id}`,
@@ -1008,7 +1010,7 @@ function buildWorldLabels(
           const micro = calculateTrayMicroclimate({
             rack, tierIndex: ti, trayIndex: tr, ambientClimate: climate, floorHeatMatActive,
             trayMatRiseF: getRackTrayMatRiseF(rack.id, ti, tr, items),
-            overheadLightPpfd: climate.lightPPFD, hasWetMedia: isTrayWet(rack, items, ti, tr), simTime
+            overheadLightPpfd: tent ? climate.lightPPFD : lightAt(rack).ppfd, hasWetMedia: isTrayWet(rack, items, ti, tr), simTime
           });
           const domeTop = getTierShelfHeightFt(rack, ti) + TRAY_1020.heightFt + (tier.domeHeightsIn?.[tr] || 7) / 12;
           const tempC = ((micro.tempF - 32) * 5) / 9;

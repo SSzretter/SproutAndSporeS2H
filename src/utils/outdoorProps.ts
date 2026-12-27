@@ -17,6 +17,7 @@ export interface PropSpec {
   isRoomLight?: boolean; // Indoor fixture: simply on or off, never dusk-to-dawn
   defaultLightColor?: string;
   defaultLightIntensity?: number;
+  lightWatts?: number; // Electricity a light draws at 100% brightness
 }
 
 export const PROP_CATALOG: Record<PropType, PropSpec> = {
@@ -119,6 +120,7 @@ export const PROP_CATALOG: Record<PropType, PropSpec> = {
     isLight: true,
     defaultLightColor: '#ffd28a',
     defaultLightIntensity: 1.0,
+    lightWatts: 20,
   },
   wall_sconce: {
     type: 'wall_sconce',
@@ -134,6 +136,7 @@ export const PROP_CATALOG: Record<PropType, PropSpec> = {
     isLight: true,
     defaultLightColor: '#ffd28a',
     defaultLightIntensity: 1.0,
+    lightWatts: 12,
   },
   floodlight: {
     type: 'floodlight',
@@ -149,6 +152,7 @@ export const PROP_CATALOG: Record<PropType, PropSpec> = {
     isLight: true,
     defaultLightColor: '#fff3d6',
     defaultLightIntensity: 1.25,
+    lightWatts: 40,
   },
   ceiling_light: {
     type: 'ceiling_light',
@@ -164,6 +168,7 @@ export const PROP_CATALOG: Record<PropType, PropSpec> = {
     isRoomLight: true,
     defaultLightColor: '#fff0d4',
     defaultLightIntensity: 1.0,
+    lightWatts: 40,
   },
   work_light: {
     type: 'work_light',
@@ -177,6 +182,7 @@ export const PROP_CATALOG: Record<PropType, PropSpec> = {
     isRoomLight: true,
     defaultLightColor: '#fff0d4',
     defaultLightIntensity: 0.7,
+    lightWatts: 40,
   },
   breaker_panel: {
     type: 'breaker_panel',
@@ -339,8 +345,16 @@ export function generateDefaultIndoorFixtures(room: Room, doorways: Doorway[]): 
 /** Matches SceneLighting's solar curve: 0 at night, peaking at 1.0 at solar noon (12:00). */
 export function getDaylightFromSimTime(simTime: number): number {
   const date = new Date(simTime);
-  const hour = date.getHours() + date.getMinutes() / 60;
+  return getDaylightAtHour(date.getHours() + date.getMinutes() / 60);
+}
+
+function getDaylightAtHour(hour: number): number {
   return Math.max(0, Math.sin(((hour - 6) / 12) * Math.PI));
+}
+
+/** Watts a lamp draws at an hour of the day (0 when off, or waiting for dusk). */
+export function getLampWatts(prop: PropItem, hour: number): number {
+  return (PROP_CATALOG[prop.propType]?.lightWatts ?? 0) * getEffectiveOutdoorLightOutput(prop, getDaylightAtHour(hour));
 }
 
 /**

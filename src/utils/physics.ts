@@ -12,6 +12,8 @@ import { getPlantTraits, getMushroomTraits } from './genetics';
 import { getRootZoneWaterL, stepRoomNutrientReservoirs } from './nutrientReservoirs';
 import { getRackTrayMatRiseF, hasRackFloorHeatMat } from './equipmentLinks';
 import { getPhotoperiodHours } from './cropIssues';
+import { createRoomPlantLight, getAverageLampPpfd } from './plantLight';
+import { isPropInsideRoom } from './outdoorProps';
 import { calculateTrayMicroclimate, isTrayWet } from './growRacks';
 import { getOccupantPresenceFraction } from './npcSchedule';
 import { partitionRoomByWalls, findZoneIndexAtPoint } from './roomZones';
@@ -730,7 +732,10 @@ export function simulateEnvironmentTick(
     }
     return after;
   };
-  let roomLightPPFD = 10;
+  // Indoors, the floor's average from the lamps standing in it; each plant's own light comes from plantLightAt
+  const lampsInside = room.items.filter(i => i.category !== 'prop' || isPropInsideRoom(i, room));
+  let roomLightPPFD = getAverageLampPpfd(lampsInside, room.dimensions.length * room.dimensions.width, hour);
+  const plantLightAt = createRoomPlantLight(room, currentSimTime, isGreenhouse ? Math.round(outside.lightPPFD * 0.82) : outside.lightPPFD);
   // Live state of the room's heaters / A/Cs / registers (written back to their items below)
   let roomClimateUnitStates = new Map<string, RoomClimateUnitState>();
 
@@ -766,11 +771,11 @@ export function simulateEnvironmentTick(
 
     // Plants on the room floor transpire into the room air; leaves in tents cool their tent, whose
     // heat the room balance counts along with the tent's equipment
-    const roomTranspirationLph = getEnclosureTranspirationLph(room.items, room.climate);
+    const roomTranspirationLph = getEnclosureTranspirationLph(room.items, room.climate, p => plantLightAt(p).ppfd);
     const tentTranspirationLph = room.tents.reduce((sum, t) => sum + getEnclosureTranspirationLph(t.items, t.climate), 0);
     vaporGm3 += (roomTranspirationLph * (elapsedMinutes / 60) * 1000) / roomMoistureM3;
 
-    const gainsWatts = [...room.items.filter(i => !isRoomClimateUnit(i)), ...room.tents.flatMap(t => t.items)]
+    const gainsWatts = [...lampsInside.filter(i => !isRoomClimateUnit(i)), ...room.tents.flatMap(t => t.items)]
       .reduce((sum, i) => sum + getItemHeatWatts(i, hour, { simTime: currentSimTime, elapsedMinutes }), 0)
       - (roomTranspirationLph + tentTranspirationLph) * LATENT_WATTS_PER_LITRE_HOUR;
     // Heat that tents duct straight outside never reaches the room
@@ -1116,7 +1121,7 @@ export function simulateEnvironmentTick(
 
     // Calculate enclosure photoperiod hours
     // A tent's walls block daylight, so with no grow light inside it gets none
-    const enclosurePhotoperiodHours = getPhotoperiodHours(arbitratedItems, false);
+    const enclosurePhotoperiodHours = getPhotoperiodHours(arbitratedItems);
 
     tTempF = Math.max(45, Math.min(115, parseFloat(tTempF.toFixed(1))));
     tRH = Math.max(15, Math.min(99, Math.round(tRH)));
@@ -1206,17 +1211,19 @@ export function simulateEnvironmentTick(
           : item.powerOn ? 'Idle: Target reached' : 'Off'
       };
     }
+    const plantLight = item.category === 'plant' ? plantLightAt(item) : undefined;
+    const itemPpfd = plantLight?.ppfd ?? roomLightPPFD;
     return simulateCropItem({
       item,
       enclosureClimate: {
         tempF: roomTempF,
         tempC: roomTempC,
         rh: roomRH,
-        lightPPFD: roomLightPPFD,
-        vpdKpa: roomVPD,
+        lightPPFD: itemPpfd,
+        vpdKpa: plantLight ? calculateVPD(roomTempF, roomRH, itemPpfd) : roomVPD,
         co2Ppm: roomCo2
       },
-      photoperiodHours: getPhotoperiodHours(room.items, isOutdoorGarden || isGreenhouse),
+      photoperiodHours: plantLight?.photoperiodHours ?? 0,
       elapsedMinutes,
       currentSimTime,
       events,
@@ -1262,7 +1269,6 @@ export function simulateEnvironmentTick(
         let zTempF = prevMatch ? prevMatch.climate.tempF : baseClimate.tempF;
         let zRH = prevMatch ? prevMatch.climate.rh : baseClimate.rh;
         let zCo2 = prevMatch ? prevMatch.climate.co2Ppm : baseClimate.co2Ppm;
-        let zPpfd = 10;
 
         const zoneItems = fedRoomItems.filter(it => {
           const px = it.position?.x ?? dz.center.x;
@@ -1291,21 +1297,14 @@ export function simulateEnvironmentTick(
         zVaporGm3 += ((absoluteHumidityGm3(baseClimate.tempF, baseClimate.rh) - zVaporGm3) * wallLeak) / ROOM_MOISTURE_BUFFER;
 
         // Equipment heat, lights, CO2, humidity & plant transpiration physically inside this zone
-        const zTranspLph = getEnclosureTranspirationLph(zoneItems, prevMatch?.climate || baseClimate);
+        const zTranspLph = getEnclosureTranspirationLph(zoneItems, prevMatch?.climate || baseClimate, p => plantLightAt(p).ppfd);
         zVaporGm3 += (zTranspLph * dtHours * 1000) / zMoistureM3;
 
         let zHeatWatts = -zTranspLph * LATENT_WATTS_PER_LITRE_HOUR;
-        let zActiveLightWatts = 0;
         for (const it of [...zoneItems, ...zoneTents.flatMap(t => t.items)]) {
           zHeatWatts += getItemHeatWatts(it, hour, { simTime: currentSimTime, elapsedMinutes });
-          if (it.category === 'equipment' && it.type === 'grow_light' && it.powerOn && isLightScheduledOn(hour, it.schedule)) {
-            zActiveLightWatts += it.powerWatts || 0;
-          }
         }
-        if (zActiveLightWatts > 0) {
-          const areaM2 = Math.max(0.5, dz.areaSqFt * 0.092903);
-          zPpfd = Math.min(1800, Math.round((zActiveLightWatts * 2.2) / areaM2));
-        }
+        const zPpfd = getAverageLampPpfd(zoneItems, dz.areaSqFt, hour); // light in tents stays in them
 
         // Zone temperature step using lightweight heat capacity proportional to zone volume
         const zBtuh = zHeatWatts * 3.412;
@@ -1398,10 +1397,13 @@ export function getPlantTranspirationLPerDay(plant: PlantItem, vpdKpa: number, i
  * Transpiration of the plants in a container (L/h) at its last climate. That water vapour enters the
  * air, and evaporating it absorbs latent heat (~628 W per L/h), so leaves cool the space around them.
  */
-export function getEnclosureTranspirationLph(items: Item[], climate: { vpdKpa: number; lightPPFD: number }): number {
-  const isDay = climate.lightPPFD > 60;
+export function getEnclosureTranspirationLph(
+  items: Item[],
+  climate: { vpdKpa: number; lightPPFD: number },
+  ppfdAt: (plant: PlantItem) => number = () => climate.lightPPFD
+): number {
   return items.reduce((sum, i) => i.category === 'plant'
-    ? sum + getPlantTranspirationLPerDay(i as PlantItem, climate.vpdKpa, isDay) / 24
+    ? sum + getPlantTranspirationLPerDay(i, climate.vpdKpa, ppfdAt(i) > 60) / 24
     : sum, 0);
 }
 

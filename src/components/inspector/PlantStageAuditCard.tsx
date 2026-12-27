@@ -2,8 +2,8 @@ import React from 'react';
 import { Sliders, Shield, Droplets, Wind, AlertTriangle, Layers, Flame } from 'lucide-react';
 import type { ItemSectionProps, PlantLocals } from './types';
 
-export const PlantStageAuditCard: React.FC<ItemSectionProps & Pick<PlantLocals, 'plant' | 'enclosureClimate' | 'photoperiodHours' | 'suitability' | 'req' | 'trayMicro' | 'rack'>> = (props) => {
-  const { plant, enclosureClimate, photoperiodHours, suitability, req, trayMicro, rack } = props;
+export const PlantStageAuditCard: React.FC<ItemSectionProps & Pick<PlantLocals, 'plant' | 'enclosureClimate' | 'photoperiodHours' | 'roomLight' | 'suitability' | 'req' | 'trayMicro' | 'rack'>> = (props) => {
+  const { plant, enclosureClimate, photoperiodHours, roomLight, suitability, req, trayMicro, rack } = props;
   const lightNotNeeded = suitability.ppfdStatus === 'not_applicable';
   // One verdict for the light box, the most serious of intensity and daily hours first
   const lightBadge: { label: string; tone: 'good' | 'neutral' | 'bad' } =
@@ -163,6 +163,13 @@ export const PlantStageAuditCard: React.FC<ItemSectionProps & Pick<PlantLocals, 
             <div className="text-[10px] font-mono text-zinc-400">
               {lightNotNeeded ? 'Not needed until sprouting' : `Opt: ~${req.ppfdOptimal} μmol · ${req.targetPhotoperiodHours}h`}
             </div>
+            {roomLight && (
+              <div className="text-[10px] text-zinc-400" title="Lamps with a clear line to this plant. Walls and tents block light.">
+                {roomLight.lamps.length > 0
+                  ? `From: ${roomLight.lamps.slice(0, 3).map(l => `${l.name} (${Math.round(l.ppfd)})`).join(', ')}${roomLight.lamps.length > 3 ? ` +${roomLight.lamps.length - 3}` : ''}`
+                  : 'No lamp reaches this plant'}
+              </div>
+            )}
             <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded block text-center ${
                       lightBadge.tone === 'good'
                         ? 'bg-emerald-950 text-emerald-400'

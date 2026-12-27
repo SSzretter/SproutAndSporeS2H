@@ -571,7 +571,7 @@ function getStructureIssue(room: Room, x0: number, y0: number, x1: number, y1: n
 }
 
 /** Tent back-left corner, clamped like the 3D view so checks match where the tent is drawn. */
-function getTentCorner(room: Room, t: Tent): Position3D {
+export function getTentCorner(room: Room, t: Tent): Position3D {
   const p = t.position || { x: 1, y: 1, z: 0 };
   return {
     x: Math.max(0, Math.min(Math.max(0, room.dimensions.length - t.dimensions.length), p.x)),

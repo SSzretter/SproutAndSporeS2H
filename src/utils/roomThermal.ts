@@ -1,5 +1,6 @@
 import { EquipmentItem, Item, Room } from '../types/sim';
 import { getReservoirHeatWatts } from './nutrientReservoirs';
+import { getLampWatts } from './outdoorProps';
 import { getOccupantPresenceFraction } from './npcSchedule';
 
 /**
@@ -133,6 +134,7 @@ export function getItemHeatWatts(item: Item, hour: number, step?: { simTime: num
     const presence = getOccupantPresenceFraction(item, step?.simTime, step?.elapsedMinutes);
     return Math.max(0, (item.heatOutputWatts || 0) - latentWatts) * presence;
   }
+  if (item.category === 'prop') return getLampWatts(item, hour); // lamps end up as heat; callers leave out those outdoors
   if (item.category !== 'equipment' || !item.powerOn) return 0;
   const output = (item.effectiveSetting ?? item.setting ?? 0) / 100;
   switch (item.type) {

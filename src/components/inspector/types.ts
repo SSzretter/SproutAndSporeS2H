@@ -1,3 +1,4 @@
+import type { PlantLight } from '../../utils/plantLight';
 import React from 'react';
 import {
   Room,
@@ -117,6 +118,7 @@ export interface PlantLocals {
   isSeed: boolean;
   growLight: EquipmentItem | undefined;
   photoperiodHours: number;
+  roomLight?: PlantLight; // What lights a plant standing outside any tent
   suitability: ReturnType<typeof evaluatePlantStageSuitability>;
   expectedDays: number;
   currentStageDays: number;

@@ -1,5 +1,6 @@
 import { Climate, Item, MushroomItem, PlantItem } from '../types/sim';
 import { DEFAULT_STAGE_REQUIREMENTS, evaluatePlantStageSuitability } from './plantLifecycle';
+import { PLANT_DAY_PPFD, PlantLight } from './plantLight';
 import { getFeedingReservoir, isNutrientReservoirEmpty, LOW_ROOT_OXYGEN_PCT, RESERVOIR_FED_SYSTEMS } from './nutrientReservoirs';
 
 /**
@@ -28,15 +29,16 @@ const RH_CRITICAL = 15;
 // Below this canopy PPFD the grow lights are off (night / lights-out)
 const LIGHTS_ON_PPFD = 40;
 
+/** Light measured at a plant standing in a room or garden (`createRoomPlantLight`). */
+type MeasuredLight = Pick<PlantLight, 'ppfd' | 'photoperiodHours'>;
+
 /**
- * Hours of light per day in a container, from its grow light the same way the simulation reads it:
- * the schedule if one is set, 24h if left on, 0 if switched off. With no grow light, plants outdoors get
- * natural daylight and plants indoors (or in a tent) get none. The simulation and inspector use this too.
+ * Hours of light per day in a tent, from its grow light the same way the simulation reads it: the schedule if
+ * one is set, 24h if left on, 0 if switched off or missing. Plants outside tents use `createRoomPlantLight`.
  */
-export function getPhotoperiodHours(containerItems: Item[], outdoor: boolean): number {
+export function getPhotoperiodHours(containerItems: Item[]): number {
   const light = containerItems.find(i => i.category === 'equipment' && i.type === 'grow_light');
-  // Without a grow light only the sun lights a plant: none indoors or inside a tent
-  if (!light || light.category !== 'equipment') return outdoor ? 14 : 0;
+  if (!light || light.category !== 'equipment') return 0;
   if (light.schedule?.enabled) {
     const { onHour, offHour } = light.schedule;
     return offHour > onHour ? offHour - onHour : 24 - onHour + offHour;
@@ -45,7 +47,7 @@ export function getPhotoperiodHours(containerItems: Item[], outdoor: boolean): n
   return light.schedule?.disabledState === 'on' ? 24 : 0;
 }
 
-function plantIssues(plant: PlantItem, climate: Climate, photoperiodHours: number): CropIssue[] {
+function plantIssues(plant: PlantItem, climate: Climate, photoperiodHours: number, lightsOnPpfd: number): CropIssue[] {
   const issues: CropIssue[] = [];
   if (plant.isHarvested) return issues;
 
@@ -57,7 +59,7 @@ function plantIssues(plant: PlantItem, climate: Climate, photoperiodHours: numbe
   else if (plant.health < 60) issues.push({ severity: 'warning', label: `Unhealthy (${Math.round(plant.health)}%)` });
 
   const req = plant.stageRequirements?.[plant.stage] || DEFAULT_STAGE_REQUIREMENTS[plant.stage];
-  const lightsOn = climate.lightPPFD > LIGHTS_ON_PPFD;
+  const lightsOn = climate.lightPPFD > lightsOnPpfd;
   // With the lights off, judge everything except light level (which would always read "insufficient")
   const judged = lightsOn ? climate : { ...climate, lightPPFD: req.ppfdOptimal };
   const report = evaluatePlantStageSuitability(plant, judged, plant.rootTempF ?? 68, photoperiodHours);
@@ -145,9 +147,17 @@ function feedIssues(plant: PlantItem, roomItems: Item[]): CropIssue[] {
   return [];
 }
 
-/** roomItems: everything in the room (floor and tents), where a feeding reservoir may stand. */
-export function getCropIssues(item: Item, climate: Climate, containerItems: Item[], outdoor = false, roomItems: Item[] = containerItems): CropIssue[] {
-  const issues = item.category === 'plant' ? [...plantIssues(item, climate, getPhotoperiodHours(containerItems, outdoor)), ...feedIssues(item, roomItems)]
+/**
+ * roomItems: everything in the room (floor and tents), where a feeding reservoir may stand.
+ * light: what reaches the plant, for one standing outside any tent.
+ */
+export function getCropIssues(item: Item, climate: Climate, containerItems: Item[], roomItems: Item[], light?: MeasuredLight): CropIssue[] {
+  const issues = item.category === 'plant' ? [
+      ...(light
+        ? plantIssues(item, { ...climate, lightPPFD: light.ppfd }, light.photoperiodHours, PLANT_DAY_PPFD)
+        : plantIssues(item, climate, getPhotoperiodHours(containerItems), LIGHTS_ON_PPFD)),
+      ...feedIssues(item, roomItems)
+    ]
     : item.category === 'mushroom' ? mushroomIssues(item, climate)
     : [];
   return issues.sort((a, b) => (a.severity === b.severity ? 0 : a.severity === 'critical' ? -1 : 1));

@@ -110,6 +110,10 @@ Room temperature, RH and CO2 are stored unrounded, because per-minute changes ar
 
 **Energy** (`energy.ts`): `stepRoomEnergy` runs at the end of each tick on the post-tick items and fills `room.energy` (today, yesterday, total, by category). Wall draw comes from `getItemElectricWatts`, which is separate from `getItemHeatWatts`: a chiller's heat isn't its electricity, and registers are metered at 0. Cost uses `state.electricityRatePerKWh`.
 
+**Light on plants** (`plantLight.ts`): plants in a tent get only that tent's grow lights (from watts over floor area). Plants on a room or garden floor each get their own reading from `createRoomPlantLight(room, simTime)`: sun outdoors, plus every grow light and lamp prop with a clear straight line to the canopy. Tents, interior walls (doors count as shut) and a house's outside walls block it; window daylight isn't counted. It also gives each plant's photoperiod (hours above `PLANT_DAY_PPFD`), so lamps at ceiling height don't break the night but lowered ones do. Use it, not `room.climate.lightPPFD` (a floor average for display), for anything about a room plant's light.
+
+**Lamps use power:** `getLampWatts` (catalog `lightWatts` × brightness) feeds the room's energy meter as lighting, yard lamps included, and heats the room when the lamp is inside it.
+
 **Randomness:** anything in the tick that can change the simulation uses `tickRandom(simTime, id, purpose)` or `createRng(hashString(id))` from `rng.ts`, never `Math.random`, so `npm run sim` stays reproducible.
 
 **Checking a physics change:** run `npm run sim` (see `scripts/sim-check.mts`) instead of writing a throwaway script.

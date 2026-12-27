@@ -7,7 +7,9 @@ import {
   OUTDOOR_LIGHT_COLOR_PRESETS,
   getDaylightFromSimTime,
   getEffectiveOutdoorLightOutput,
+  getLampWatts,
 } from '../../utils/outdoorProps';
+import { createRoomPlantLight } from '../../utils/plantLight';
 import { NpcDossier } from '../NpcDossier';
 import { PlantCard } from './PlantCard';
 import { MushroomCard } from './MushroomCard';
@@ -772,6 +774,13 @@ export const ItemPanel: React.FC<ItemSectionProps> = (props) => {
               const effOutput = getEffectiveOutdoorLightOutput(prop, daylight);
               const isCurrentlyLit = effOutput > 0.02;
               const mountZ = prop.position?.z ?? spec.defaultMountHeightFt ?? 0;
+              const nowMs = simTime ?? Date.now();
+              const watts = getLampWatts(prop, new Date(nowMs).getHours() + new Date(nowMs).getMinutes() / 60);
+              const plantLightAt = createRoomPlantLight(room, nowMs);
+              const plantPpfds = room.items
+                .filter(i => i.category === 'plant')
+                .map(p => plantLightAt(p).lamps.find(l => l.id === prop.id)?.ppfd ?? 0)
+                .filter(ppfd => ppfd > 0);
 
               return (
                 <div className="rounded-xl bg-zinc-900/70 border border-zinc-800 p-3.5 space-y-3.5">
@@ -785,6 +794,14 @@ export const ItemPanel: React.FC<ItemSectionProps> = (props) => {
                       {isCurrentlyLit ? `ON · ${Math.round(effOutput * 100)}%` : 'OFF'}
                     </span>
                   </div>
+
+                  <p className="text-[11px] text-zinc-400">
+                    Using <span className="font-mono text-zinc-200">{watts.toFixed(0)} W</span>.{' '}
+                    {plantPpfds.length > 0
+                      ? `Reaches ${plantPpfds.length} plant${plantPpfds.length === 1 ? '' : 's'}, up to ${Math.round(Math.max(...plantPpfds))} μmol. Lower it for more.`
+                      : 'Reaches no plants.'}{' '}
+                    Walls and tents block it.
+                  </p>
 
                   {/* Mode Toggle: Auto (Dusk-to-Dawn, yard lights only) / On / Off */}
                   <div className={`grid ${spec.isRoomLight ? 'grid-cols-2' : 'grid-cols-3'} gap-1.5`}>

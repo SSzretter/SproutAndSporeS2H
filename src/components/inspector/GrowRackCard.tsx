@@ -8,6 +8,7 @@ import {
   calculateTrayMicroclimate, isTrayWet, mistRackTray, getRackTrayLayout, describeTrayLayout, DEFAULT_BOTTOM_SHELF_FT, describeRackTray
 } from '../../utils/growRacks';
 import { getRackTrayMatRiseF, hasRackFloorHeatMat } from '../../utils/equipmentLinks';
+import { createRoomPlantLight } from '../../utils/plantLight';
 import { CommitNumberInput } from '../CommitNumberInput';
 import type { ItemSectionProps, EquipmentLocals } from './types';
 
@@ -38,7 +39,7 @@ export const GrowRackCard: React.FC<ItemSectionProps & Pick<EquipmentLocals, 'eq
   const total1020Trays = tiers.reduce((n, t) => n + t.trays, 0);
   const isSideBySide = getRackTrayLayout(eq) === 'side_by_side';
   const dims = getRackDimensions(eq);
-  const ambientClimate = hostTent ? hostTent.climate : room.climate;
+  const ambientClimate = hostTent ? hostTent.climate : { ...room.climate, lightPPFD: createRoomPlantLight(room, simTime)(eq).ppfd };
   const hasFloorHeatMat = hasRackFloorHeatMat(containerItems);
 
   const setTiers = (next: RackTier[]) => {

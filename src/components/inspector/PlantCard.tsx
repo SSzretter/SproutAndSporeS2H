@@ -4,6 +4,7 @@ import { evaluatePlantStageSuitability, DEFAULT_STAGE_REQUIREMENTS, DEFAULT_STAG
 import { calculateTrayMicroclimate, isTrayWet } from '../../utils/growRacks';
 import { getRackTrayMatRiseF, hasRackFloorHeatMat } from '../../utils/equipmentLinks';
 import { getPhotoperiodHours } from '../../utils/cropIssues';
+import { createRoomPlantLight } from '../../utils/plantLight';
 import { PlantVigorCard } from './PlantVigorCard';
 import { PlantGeneticsCard } from './PlantGeneticsCard';
 import { PlantLifecycleCard } from './PlantLifecycleCard';
@@ -20,14 +21,15 @@ export const PlantCard: React.FC<ItemSectionProps> = (props) => {
     <>
       {currentItem.category === 'plant' && (() => {
         const plant = currentItem as PlantItem;
-        const enclosureClimate = currentTent?.climate || room.climate;
+        // Outside a tent, light is whatever reaches this plant past walls and tents
+        const roomLight = currentTent ? undefined : createRoomPlantLight(room, props.simTime ?? Date.now())(plant);
+        const enclosureClimate = currentTent?.climate || { ...room.climate, lightPPFD: roomLight!.ppfd };
         const isSeed = (plant.propagationType || 'seed') === 'seed';
           
         // Get photoperiod hours
         const hostItems = currentTent?.items || room.items;
         const growLight = hostItems.find(i => i.category === 'equipment' && i.type === 'grow_light') as EquipmentItem | undefined;
-        const isOutdoorRoom = room.environmentType === 'outdoor_garden' || room.environmentType === 'greenhouse';
-        const photoperiodHours = getPhotoperiodHours(hostItems, !currentTent && isOutdoorRoom);
+        const photoperiodHours = roomLight ? roomLight.photoperiodHours : getPhotoperiodHours(hostItems);
 
         // Check if plant is in a grow rack slot with tray microclimate / humidity dome
         const rack = plant.rackSlot ? hostItems.find(i => i.id === plant.rackSlot!.rackId) as EquipmentItem | undefined : undefined;
@@ -150,6 +152,7 @@ export const PlantCard: React.FC<ItemSectionProps> = (props) => {
               plant={plant}
               enclosureClimate={effectiveClimate}
               photoperiodHours={photoperiodHours}
+              roomLight={roomLight}
               suitability={suitability}
               req={req}
               trayMicro={trayMicro}

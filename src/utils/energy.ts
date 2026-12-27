@@ -1,9 +1,10 @@
 import { EnergyCategory, EquipmentItem, Item, Room, RoomEnergyMeter } from '../types/sim';
 import { getPortableAcBtu, isLightScheduledOn } from './roomThermal';
+import { getLampWatts } from './outdoorProps';
 import { getReservoirElectricWatts } from './nutrientReservoirs';
 
 /**
- * Electricity metering. Each tick, every piece of equipment in a room (its tents included) draws
+ * Electricity metering. Each tick, every piece of equipment and lamp in a room (its tents and yard included) draws
  * power from what it actually did that tick (its effectiveSetting, schedule or thermostat state), and
  * the room's meter integrates that into kWh: today, yesterday and lifetime, split by category.
  * A ceiling register's energy belongs to the house's central system, so it isn't metered here.
@@ -38,6 +39,7 @@ export function getEnergyCategory(eq: EquipmentItem): EnergyCategory {
 
 /** Watts an item draws from the wall right now (0 when off, idle or not electrical). */
 export function getItemElectricWatts(item: Item, hour: number): number {
+  if (item.category === 'prop') return getLampWatts(item, hour);
   if (item.category !== 'equipment' || !item.powerOn) return 0;
   const output = (item.effectiveSetting ?? item.setting ?? 0) / 100;
   switch (item.type) {
@@ -103,9 +105,9 @@ export function stepRoomEnergy(room: Room, simTime: number, elapsedMinutes: numb
   const kWhPerWatt = Math.max(0, elapsedMinutes) / 60 / 1000;
   for (const item of [...room.items, ...room.tents.flatMap(t => t.items)]) {
     const w = getItemElectricWatts(item, hour);
-    if (w <= 0 || item.category !== 'equipment') continue;
+    if (w <= 0) continue;
     watts += w;
-    const category = getEnergyCategory(item);
+    const category = item.category === 'equipment' ? getEnergyCategory(item) : 'lighting';
     meter.byCategoryKWh[category] = (meter.byCategoryKWh[category] ?? 0) + w * kWhPerWatt;
   }
   meter.currentWatts = watts;

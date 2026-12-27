@@ -1,3 +1,4 @@
+import { createRoomPlantLight } from './plantLight';
 import { tickRandom } from './rng';
 import { getNpcPresence } from './npcSchedule';
 import { 
@@ -807,6 +808,7 @@ export function simulateNpcRoomTick(
         const items = tent ? tent.items : nextRoomItems;
         const climate = (tent ?? room).climate;
         const floorHeatMatActive = hasRackFloorHeatMat(items);
+        const lightAt = tent ? undefined : createRoomPlantLight(room, simTime);
         for (const rack of items) {
           if (!isGrowRack(rack)) continue;
           const tiers = getRackTiers(rack);
@@ -822,7 +824,7 @@ export function simulateNpcRoomTick(
               const micro = calculateTrayMicroclimate({
                 rack, tierIndex: ti, trayIndex: tr, ambientClimate: climate, floorHeatMatActive,
                 trayMatRiseF: getRackTrayMatRiseF(rack.id, ti, tr, items),
-                overheadLightPpfd: climate.lightPPFD, hasWetMedia: isTrayWet(rack, items, ti, tr), simTime
+                overheadLightPpfd: lightAt ? lightAt(rack).ppfd : climate.lightPPFD, hasWetMedia: isTrayWet(rack, items, ti, tr), simTime
               });
               const driest = Math.min(...young.map(p => p.soilMoisture));
               if (driest >= surfaceThreshold && !(domed && micro.rh < 80)) continue;

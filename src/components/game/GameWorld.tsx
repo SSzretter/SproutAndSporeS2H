@@ -68,6 +68,7 @@ import { PlayerInventoryModal } from './PlayerInventoryModal';
 import { ItemInspector } from '../ItemInspector';
 import { broadcastSimulationState } from '../../utils/syncChannel';
 import { getCropIssues } from '../../utils/cropIssues';
+import { createRoomPlantLight } from '../../utils/plantLight';
 import { isPlantHarvestable } from '../../utils/plantLifecycle';
 import { PendingPlacement, syncRoomRacks } from '../../utils/spatial';
 import { getRackSlotCode, getRackTrayAt, isGrowRack, mistRackTray } from '../../utils/growRacks';
@@ -2061,7 +2062,7 @@ export const GameWorld: React.FC<GameWorldProps> = ({
     const item = [...currentRoom.items, ...currentRoom.tents.flatMap(t => t.items)].find(i => i.id === hoverTarget.item.id) || hoverTarget.item;
     if (item.category === 'plant' || item.category === 'mushroom') {
       const host = hoverTarget.tentId ? currentRoom.tents.find(t => t.id === hoverTarget.tentId) : undefined;
-      const issues = getCropIssues(item, (host ?? currentRoom).climate, host ? host.items : currentRoom.items, !host && currentRoom.environmentType === 'outdoor_garden', [...currentRoom.items, ...currentRoom.tents.flatMap(t => t.items)]);
+      const issues = getCropIssues(item, (host ?? currentRoom).climate, host ? host.items : currentRoom.items, [...currentRoom.items, ...currentRoom.tents.flatMap(t => t.items)], host ? undefined : createRoomPlantLight(currentRoom, state.simTime)(item));
       const problems = issues.length > 0 ? ` — ${issues.map(i => `${i.severity === 'critical' ? '⛔' : '⚠'} ${i.label}`).join(', ')}` : '';
       const zHeight = item.position?.z ? ` • Z: ${item.position.z.toFixed(1)}ft` : '';
       return `${item.name} (${item.stage})${zHeight}${problems} [${activeTool === 'inspect' ? 'Click: Select' : 'Click: Use Tool'} • Right-click: Edit]`;
