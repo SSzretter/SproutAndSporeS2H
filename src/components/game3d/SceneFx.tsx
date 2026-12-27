@@ -228,7 +228,7 @@ function floorFootprints(room: Room): Footprint[] {
     const containerH = tent ? tent.dimensions.height : room.dimensions.height;
     for (const item of items) {
       if (item.category === 'person' || item.category === 'pet') continue;
-      if (item.category === 'plant' && item.rackSlot) continue; // the rack's own footprint covers it
+      if (item.category === 'plant' && item.rackSlot) continue; // its tray's or bed's footprint covers it
       if (getAttachedPosition(item, tent ? tent.items : room.items, tent)) continue; // heat mats under something
       if ((item.position?.z || 0) > 0.5 || isCeilingMounted(item, containerH)) continue;
       const [x, , z] = itemWorldPosition(item, room, tent);

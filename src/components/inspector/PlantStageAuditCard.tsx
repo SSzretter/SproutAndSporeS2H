@@ -2,8 +2,8 @@ import React from 'react';
 import { Sliders, Shield, Droplets, Wind, AlertTriangle, Layers, Flame } from 'lucide-react';
 import type { ItemSectionProps, PlantLocals } from './types';
 
-export const PlantStageAuditCard: React.FC<ItemSectionProps & Pick<PlantLocals, 'plant' | 'enclosureClimate' | 'photoperiodHours' | 'roomLight' | 'suitability' | 'req' | 'trayMicro' | 'rack'>> = (props) => {
-  const { plant, enclosureClimate, photoperiodHours, roomLight, suitability, req, trayMicro, rack } = props;
+export const PlantStageAuditCard: React.FC<ItemSectionProps & Pick<PlantLocals, 'plant' | 'enclosureClimate' | 'photoperiodHours' | 'roomLight' | 'suitability' | 'req' | 'trayMicro' | 'tray'>> = (props) => {
+  const { plant, enclosureClimate, photoperiodHours, roomLight, suitability, req, trayMicro, tray } = props;
   const lightNotNeeded = suitability.ppfdStatus === 'not_applicable';
   // One verdict for the light box, the most serious of intensity and daily hours first
   const lightBadge: { label: string; tone: 'good' | 'neutral' | 'bad' } =
@@ -67,7 +67,7 @@ export const PlantStageAuditCard: React.FC<ItemSectionProps & Pick<PlantLocals, 
                     )}
                   </div>
                   <div className="text-[10px] text-zinc-400 font-mono">
-                    Shelf {plant.rackSlot ? plant.rackSlot.tier + 1 : 1} · Tray {plant.rackSlot ? plant.rackSlot.tray + 1 : 1}
+                    {tray?.name}
                     {trayMicro.conductedMatHeatF > 0 && ` · +${trayMicro.conductedMatHeatF}°F conducted mat warmth`}
                     {trayMicro.hasDome && ` · Evaporation ${(trayMicro.soilMoistureEvapMultiplier * 100).toFixed(0)}% of open air`}
                   </div>

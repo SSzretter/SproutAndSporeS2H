@@ -1,7 +1,7 @@
 import React, { useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
-import { PlantItem } from '../../types/sim';
+import { ContainerType, Dimensions, PlantItem } from '../../types/sim';
 import { getPlantContainerDimensions } from '../../utils/spatial';
 import { seededRandom } from './coords';
 import { buildPlantSkeleton, getPlantGrowth, layoutPlant, LayoutSite } from './plantLSystem';
@@ -33,12 +33,9 @@ function healthTint(base: string, health: number): string {
   return '#' + c.lerp(new THREE.Color('#c9b03a'), t).getHexString();
 }
 
-function Pot({ plant }: { plant: PlantItem }) {
-  const pot = plant.containerDimensions || getPlantContainerDimensions(plant.containerType, plant.containerVolumeGallons);
+export function PotModel({ size: pot, type = 'fabric_pot', soil }: { size: Dimensions; type?: ContainerType; soil: string }) {
   const r = pot.length / 2;
   const h = Math.max(0.05, pot.height);
-  const soil = moistureSoilColor(plant.soilMoisture);
-  const type = plant.containerType || 'fabric_pot';
 
   if (type === 'raised_bed_cedar' || type === 'flood_drain_tray' || type === 'aeroponic_chamber') {
     const color = type === 'raised_bed_cedar' ? '#8a4b1f' : type === 'flood_drain_tray' ? '#d4d4d8' : '#e4e4e7';
@@ -64,7 +61,7 @@ function Pot({ plant }: { plant: PlantItem }) {
           <boxGeometry args={[pot.length * 0.96, h, pot.width * 0.96]} />
           <meshStandardMaterial color={type === 'tray_pot' ? '#27272a' : '#1c1917'} roughness={0.7} />
         </mesh>
-        <mesh position={[0, h * 0.95, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+        <mesh position={[0, h + 0.002, 0]} rotation={[-Math.PI / 2, 0, 0]}>
           <planeGeometry args={[pot.length * 0.86, pot.width * 0.86]} />
           <meshStandardMaterial color={soil} roughness={1} />
         </mesh>
@@ -88,7 +85,7 @@ function Pot({ plant }: { plant: PlantItem }) {
         <cylinderGeometry args={[r, r * 0.86, h, 20]} />
         <meshStandardMaterial color={potColor} roughness={type === 'fabric_pot' ? 1 : 0.6} />
       </mesh>
-      <mesh position={[0, h * 0.94, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+      <mesh position={[0, h + 0.004, 0]} rotation={[-Math.PI / 2, 0, 0]}>
         <circleGeometry args={[r * 0.94, 20]} />
         <meshStandardMaterial color={type === 'dwc_reservoir_bucket' ? '#9a3412' : soil} roughness={1} />
       </mesh>
@@ -384,7 +381,8 @@ export function PlantModel({ plant }: { plant: PlantItem }) {
 
   return (
     <group>
-      <Pot plant={plant} />
+      {/* A bed draws its own soil */}
+      {!(plant.rackSlot && !plant.containerType?.startsWith('tray_')) && <PotModel size={pot} type={plant.containerType} soil={moistureSoilColor(plant.soilMoisture)} />}
       <group ref={swayRef} position={[0, soilY, 0]}>
         {isSprout ? <Sprout {...props} />
           : <LSystemFoliage {...props} />}

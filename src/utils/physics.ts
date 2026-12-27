@@ -10,11 +10,11 @@ import { getItemHeatWatts, getPortableAcMoistureLph, isLightScheduledOn, isRoomC
 export { isLightScheduledOn } from './roomThermal';
 import { getPlantTraits, getMushroomTraits } from './genetics';
 import { getRootZoneWaterL, stepRoomNutrientReservoirs } from './nutrientReservoirs';
-import { getRackTrayMatRiseF, hasRackFloorHeatMat } from './equipmentLinks';
 import { getPhotoperiodHours } from './cropIssues';
 import { createRoomPlantLight, getAverageLampPpfd } from './plantLight';
 import { isPropInsideRoom } from './outdoorProps';
-import { calculateTrayMicroclimate, isTrayWet } from './growRacks';
+import { getTrayMicroclimate, isSeedTray } from './planters';
+import { clearHarvestedPlants } from './planting';
 import { getOccupantPresenceFraction } from './npcSchedule';
 import { partitionRoomByWalls, findZoneIndexAtPoint } from './roomZones';
 
@@ -1234,7 +1234,7 @@ export function simulateEnvironmentTick(
       enclosureItems: room.items
     });
   });
-  // Nutrient reservoirs flood / circulate to the plants and rack shelves they feed, on the floor or in any tent
+  // Nutrient reservoirs flood / circulate to the plants and trays they feed, on the floor or in any tent
   const [fedRoomItems, ...fedTentItems] = stepRoomNutrientReservoirs([
     { items: updatedRoomItems, ambientTempF: roomTempF, location: room.name },
     ...updatedTents.map(t => ({ items: t.items, ambientTempF: t.climate.tempF, location: t.name }))
@@ -1367,6 +1367,12 @@ export function simulateEnvironmentTick(
     }
   }
 
+  // What workers harvested leaves its pot or cell free again
+  const clearedTents = finalTents.map(t => {
+    const items = clearHarvestedPlants(t.items);
+    return items === t.items ? t : { ...t, items };
+  });
+
   return {
     room: {
       ...room,
@@ -1374,8 +1380,8 @@ export function simulateEnvironmentTick(
       energy: stepRoomEnergy({ ...room, items: fedRoomItems, tents: finalTents }, currentSimTime, elapsedMinutes),
       climate: baseClimate,
       zones: nextZones,
-      tents: finalTents,
-      items: fedRoomItems
+      tents: clearedTents,
+      items: clearHarvestedPlants(fedRoomItems)
     },
     events
   };
@@ -1457,21 +1463,9 @@ function simulateCropItem(params: {
     const isDay = enclosureClimate.lightPPFD > 60;
     const isOutdoor = room.environmentType === 'outdoor_garden' || room.environmentType === 'greenhouse';
 
-    // Check if plant is in a seed tray (with optional humidity dome, height elevation & heat conduction)
-    const rackItem = plant.rackSlot ? enclosureItems.find(i => i.id === plant.rackSlot!.rackId) as EquipmentItem | undefined : undefined;
-    const hasFloorHeatMat = hasRackFloorHeatMat(enclosureItems);
-    const trayMicro = rackItem && plant.rackSlot ? calculateTrayMicroclimate({
-      rack: rackItem,
-      tierIndex: plant.rackSlot.tier,
-      trayIndex: plant.rackSlot.tray,
-      ambientClimate: enclosureClimate,
-      floorHeatMatActive: hasFloorHeatMat,
-      trayMatRiseF: getRackTrayMatRiseF(rackItem.id, plant.rackSlot.tier, plant.rackSlot.tray, enclosureItems),
-      overheadLightPpfd: enclosureClimate.lightPPFD,
-      plantStage: plant.stage,
-      hasWetMedia: isTrayWet(rackItem, enclosureItems, plant.rackSlot.tier, plant.rackSlot.tray),
-      simTime: currentSimTime
-    }) : undefined;
+    // In a seed tray it has its own microclimate: heat mats, shade from trays above, a humidity dome
+    const tray = plant.rackSlot && enclosureItems.find(i => i.id === plant.rackSlot!.rackId);
+    const trayMicro = tray && isSeedTray(tray) ? getTrayMicroclimate(tray, enclosureItems, enclosureClimate, { plantStage: plant.stage, simTime: currentSimTime }) : undefined;
 
     const cropClimate = trayMicro ? {
       ...enclosureClimate,

@@ -22,10 +22,9 @@ import {
   adjustToTargets, DEFAULT_NUTRIENT_EC_PPM, DEFAULT_NUTRIENT_PH, getFeedingReservoir, getNutrientCapacityL, getNutrientLevelL,
   isNutrientReservoir, mixFreshSolution, topOffWithWater
 } from './nutrientReservoirs';
-import { getRackTrayMatRiseF, hasRackFloorHeatMat } from './equipmentLinks';
 import {
-  calculateTrayMicroclimate, getRackSlotCode, getRackTiers, getTrayMistWetness, hasSeedTrays, isTrayDomed, isTrayWet, mistRackTray
-} from './growRacks';
+  getSownPlants, getTrayMicroclimate, getTrayMistWetness, isSeedTray, mistSeedTray
+} from './planters';
 
 const DAY_MS = 86400000;
 // "Take a Break" from the profile sends a person out of the grow space for this long
@@ -807,64 +806,35 @@ export function simulateNpcRoomTick(
       for (const { tent } of containers) {
         const items = tent ? tent.items : nextRoomItems;
         const climate = (tent ?? room).climate;
-        const floorHeatMatActive = hasRackFloorHeatMat(items);
         const lightAt = tent ? undefined : createRoomPlantLight(room, simTime);
-        for (const rack of items) {
-          if (!hasSeedTrays(rack)) continue;
-          const tiers = getRackTiers(rack);
-          for (let ti = 0; ti < tiers.length; ti++) {
-            for (let tr = 0; tr < tiers[ti].trays; tr++) {
-              const young = items.filter((i): i is PlantItem =>
-                i.category === 'plant' && !i.isHarvested && i.rackSlot?.rackId === rack.id && i.rackSlot.tier === ti && i.rackSlot.tray === tr && MIST_STAGES.has(i.stage)
-              );
-              if (young.length === 0) continue;
-              const lastMist = tiers[ti].mistedAt?.[tr] ?? 0;
-              if (simTime - lastMist < TRAY_MIST_COOLDOWN_MS || getTrayMistWetness(rack, ti, tr, simTime) > 0.2) continue;
-              const domed = isTrayDomed(rack, ti, tr);
-              const micro = calculateTrayMicroclimate({
-                rack, tierIndex: ti, trayIndex: tr, ambientClimate: climate, floorHeatMatActive,
-                trayMatRiseF: getRackTrayMatRiseF(rack.id, ti, tr, items),
-                overheadLightPpfd: lightAt ? lightAt(rack).ppfd : climate.lightPPFD, hasWetMedia: isTrayWet(rack, items, ti, tr), simTime
-              });
-              const driest = Math.min(...young.map(p => p.soilMoisture));
-              if (driest >= surfaceThreshold && !(domed && micro.rh < 80)) continue;
+        for (const tray of items) {
+          if (!isSeedTray(tray)) continue;
+          const young = getSownPlants(tray, items).filter(p => !p.isHarvested && MIST_STAGES.has(p.stage));
+          if (young.length === 0) continue;
+          if (simTime - (tray.mistedAt ?? 0) < TRAY_MIST_COOLDOWN_MS || getTrayMistWetness(tray, simTime) > 0.2) continue;
+          const micro = getTrayMicroclimate(tray, items, lightAt ? { ...climate, lightPPFD: lightAt(tray).ppfd } : climate, { simTime });
+          const driest = Math.min(...young.map(p => p.soilMoisture));
+          if (driest >= surfaceThreshold && !(tray.dome && micro.rh < 80)) continue;
 
-              // Like the other worker actions, update the items in place: the people are being mapped over these lists
-              mistRackTray(rack.id, items, ti, tr, simTime).forEach((next, i) => {
-                if (next !== items[i]) Object.assign(items[i], next);
-              });
+          // Like the other worker actions, update the items in place: the people are being mapped over these lists
+          mistSeedTray(tray.id, items, simTime).forEach((next, i) => {
+            if (next !== items[i]) Object.assign(items[i], next);
+          });
 
-              const code = getRackSlotCode(rack, { rackId: rack.id, tier: ti, tray: tr, cell: 0 }).split('-')[0];
-              const loc = tent ? tent.name : room.name;
-              const why = driest < surfaceThreshold ? `surface moisture down to ${Math.round(driest)}%` : `dome humidity down to ${micro.rh}%`;
-              const details = `Misted tray ${code} on ${rack.name} in ${loc} (${young.length} seed${young.length === 1 ? '' : 's'}/seedling${young.length === 1 ? '' : 's'}, ${why}).`;
-              addLog({
-                actionType: 'mist',
-                title: `Misted tray ${code}`,
-                details,
-                targetName: rack.name,
-                targetId: rack.id,
-                locationName: loc,
-                result: 'success'
-              });
-              journalEvents.push({
-                type: 'action',
-                category: 'care',
-                title: `${person.name} Misted tray ${code}`,
-                message: details,
-                author: person.name
-              });
-              acted = true;
-              return {
-                ...person,
-                currentAction: `Misting tray ${code} (${loc})`,
-                currentActionUntil: simTime + 2.5 * 60 * 1000,
-                currentActionTargetId: rack.id,
-                actionLog,
-                inventory
-              };
-            }
-          }
+          const loc = tent ? tent.name : room.name;
+          const why = driest < surfaceThreshold ? `surface moisture down to ${Math.round(driest)}%` : `dome humidity down to ${micro.rh}%`;
+          const details = `Misted ${tray.name} in ${loc} (${young.length} seed${young.length === 1 ? '' : 's'}/seedling${young.length === 1 ? '' : 's'}, ${why}).`;
+          addLog({ actionType: 'mist', title: `Misted ${tray.name}`, details, targetName: tray.name, targetId: tray.id, locationName: loc, result: 'success' });
+          journalEvents.push({ type: 'action', category: 'care', title: `${person.name} Misted ${tray.name}`, message: details, author: person.name });
+          acted = true;
+          return {
+            ...person,
+            currentAction: `Misting ${tray.name} (${loc})`,
+            currentActionUntil: simTime + 2.5 * 60 * 1000,
+            currentActionTargetId: tray.id,
+            actionLog,
+            inventory
+          };
         }
       }
     }

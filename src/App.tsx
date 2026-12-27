@@ -86,7 +86,7 @@ export default function App() {
     setIsAddRoomModalOpen(true);
   }, []);
   const [addModalTentId, setAddModalTentId] = useState<string | null>(null);
-  const [addModalRackId, setAddModalRackId] = useState<string | null>(null); // Sow straight into this shelf's seed trays
+  const [addModalPlanterId, setAddModalPlanterId] = useState<string | null>(null); // Plant straight into this tray, bed or pot
   const [isHarvestModalOpen, setIsHarvestModalOpen] = useState(false);
   const [isLocationModalOpen, setIsLocationModalOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<'dashboard' | 'floorplan'>('dashboard');
@@ -1014,7 +1014,7 @@ export default function App() {
         if (found) targetRoomId = found.id;
       }
 
-      // Removing a wire shelf also removes the plants sown in its trays
+      // Removing a tray or bed also removes the plants in it
       const keep = (i: Item) => i.id !== itemId && !(i.category === 'plant' && i.rackSlot?.rackId === itemId);
 
       const updatedRooms = currentRooms.map(rm => {
@@ -1056,7 +1056,7 @@ export default function App() {
     });
   }, []);
 
-  // Remove several items from one container at once (e.g. clearing a rack tray), keeping the selection
+  // Remove several items from one container at once (e.g. clearing a seed tray), keeping the selection
   const handleRemoveItems = useCallback((itemIds: string[], parentTentId?: string | null) => {
     if (itemIds.length === 0) return;
     const remove = new Set(itemIds);
@@ -1153,8 +1153,9 @@ export default function App() {
     if (viewMode !== 'game') setPendingPlacement(null);
   }, [viewMode]);
 
-  // Add Items (Plant, Mushroom, Equipment, Person, or Pet). Several at once when sowing a rack's trays.
-  // `exact`: they were clicked into place, so keep their positions.
+  // Add Items (Plant, Mushroom, Equipment, Person, or Pet), several at once when sowing trays or adding a batch.
+  // `exact`: their spots were already picked, so keep their positions. An item with the id of one that's there takes
+  // its place: that's how a pot becomes a potted plant.
   const handleAddItems = useCallback((addedItems: Item[], tentId?: string | null, exact = false) => {
     if (addedItems.length === 0) return;
     const sizedItems = addedItems.map(syncItemGeometry);
@@ -1176,6 +1177,7 @@ export default function App() {
       const targetTent = tentId ? targetRoom.tents.find(t => t.id === tentId) : undefined;
       const newItems = exact ? sizedItems : sizedItems.map(item => placeItemInFreeSpace(item, targetRoom, targetTent));
       const newItem = newItems[0];
+      const newIds = new Set(newItems.map(i => i.id));
 
       let destinationName = 'room';
 
@@ -1190,7 +1192,7 @@ export default function App() {
                 destinationName = t.name;
                 return {
                   ...t,
-                  items: [...t.items, ...newItems]
+                  items: [...t.items.filter(i => !newIds.has(i.id)), ...newItems]
                 };
               }
               return t;
@@ -1200,7 +1202,7 @@ export default function App() {
           destinationName = r.name;
           return {
             ...r,
-            items: [...r.items, ...newItems]
+            items: [...r.items.filter(i => !newIds.has(i.id)), ...newItems]
           };
         }
       }).map(r => (r.id === targetRoomId ? syncRoomRacks(carryShelfContents(targetRoom, r)) : r)); // seat sown plants in their cells; set things onto a new shelf
@@ -1220,9 +1222,9 @@ export default function App() {
             id: `j-${Date.now()}`,
             time: prev.simTime,
             type: 'info',
-            title: newItems.length > 1 ? `Sowed ${newItems.length} × ${newItem.name.replace(/ \(.*\)$/, '')}` : `Item Added: ${newItem.name}`,
+            title: newItems.length > 1 && newItem.category !== 'plant' ? `Added ${newItems.length} × ${newItem.name}` : newItems.length > 1 ? `Sowed ${newItems.length} × ${newItem.name.replace(/ \(.*\)$/, '')}` : `Item Added: ${newItem.name}`,
             message: newItems.length > 1
-              ? `${newItems.length} plants sown into seed trays in ${destinationName}.`
+              ? `${newItems.length} ${newItem.category === 'plant' ? 'plants' : 'items'} added in ${destinationName}.`
               : `${newItem.name} introduced into ${destinationName}.`
           }
         ]
@@ -1604,9 +1606,9 @@ export default function App() {
               broadcastSimulationState(next);
               return next;
             })}
-            onOpenAddItem={(tentId, rackId) => {
+            onOpenAddItem={(tentId, planterId) => {
               setAddModalTentId(tentId || null);
-              setAddModalRackId(rackId || null);
+              setAddModalPlanterId(planterId || null);
               setIsAddModalOpen(true);
             }}
             pendingPlacement={pendingPlacement}
@@ -1706,7 +1708,7 @@ export default function App() {
               onDeleteRoom={handleDeleteRoom}
               onOpenAddTent={() => {
                 setAddModalTentId(null);
-                setAddModalRackId(null);
+                setAddModalPlanterId(null);
                 setIsAddModalOpen(true);
               }}
               onOpenLocationModal={() => setIsLocationModalOpen(true)}
@@ -1806,9 +1808,9 @@ export default function App() {
               onDeleteRoom={handleDeleteRoom}
               onOpenAddRoom={handleOpenAddRoom}
               onOpenLocationModal={() => setIsLocationModalOpen(true)}
-              onOpenAddItem={(tentId, rackId) => {
+              onOpenAddItem={(tentId, planterId) => {
                 setAddModalTentId(tentId || null);
-                setAddModalRackId(rackId || null);
+                setAddModalPlanterId(planterId || null);
                 setIsAddModalOpen(true);
               }}
               onHarvestPlant={handleHarvestPlant}
@@ -1833,13 +1835,13 @@ export default function App() {
       <AddItemModal
         room={activeRoom}
         targetTentId={addModalTentId}
-        targetRackId={addModalRackId}
+        targetPlanterId={addModalPlanterId}
         isOpen={isAddModalOpen}
         simTime={state.simTime}
         onClose={() => setIsAddModalOpen(false)}
         onAddTent={viewMode === 'game' ? tent => setPendingPlacement({ kind: 'tent', tent }) : handleAddTent}
         onAddItem={viewMode === 'game' ? handlePickItem : handleAddItem}
-        onAddItems={handleAddItems}
+        onAddItems={(items, tentId) => handleAddItems(items, tentId, true)}
       />
 
       {/* Add Room Modal */}

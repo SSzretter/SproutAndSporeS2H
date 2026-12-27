@@ -1,5 +1,5 @@
 import { ShelfConfigFields } from './inspector/ShelfConfigFields';
-import { fitsInside, getShelfHeightsIn, setShelfTrays, SHELF_PRESETS, shelfForTent, shelfFromPreset } from '../utils/shelves';
+import { fitsInside, getShelfHeightsIn, isStorageShelf, SHELF_PRESETS, shelfForTent, shelfFromPreset } from '../utils/shelves';
 import React, { useState } from 'react';
 import { 
   X, 
@@ -7,33 +7,18 @@ import {
   Sprout, 
   Flower2, 
   Zap, 
-  Wind, 
-  Droplets, 
-  Thermometer, 
-  Sun, 
   Check, 
   Plus, 
-  Shield, 
   Layers, 
-  Sparkles,
   User,
   Dog,
-  Cat,
-  Activity,
-  Heart,
-  Clock,
-  SlidersHorizontal,
   Dna,
-  Dice5,
-  RefreshCw,
-  Search,
-  Flame
+  RefreshCw
 } from 'lucide-react';
 import { 
   Room, 
   Tent, 
   Item, 
-  PlantItem, 
   MushroomItem, 
   EquipmentItem, 
   PersonItem,
@@ -41,32 +26,24 @@ import {
   PersonRole,
   PetItem,
   PetType,
-  PlantSpecies, 
   MushroomSpecies, 
   EquipmentType,
   InlineFanDuctSize,
   TentBrand,
-  Dimensions,
-  CultivationSystemType,
-  ContainerType,
-  GrowingMedium,
-  NutrientProgram
+  Dimensions
 } from '../types/sim';
 import { ROLE_METADATA, getDefaultNpcInventory, getDefaultWorkerSettings, PERSON_ACTIVITY_SPECS } from '../utils/npcWorker';
 import { calculateVPD } from '../utils/physics';
-import { getCompatibleContainers, getCompatibleMedia } from '../utils/cultivationSystems';
 import { TENT_CATALOG, CatalogTentModel } from '../utils/tentCatalog';
-import { PropagationType, PlantStage, PlantKeyDates } from '../types/sim';
 import { DEFAULT_MAT_THERMOSTAT_F, getHeatMatOptions, withHeatMatPlacement, getDefaultReservoirLiters, getDefaultBucketCapacityL } from '../utils/equipmentLinks';
 import { INLINE_FAN_SPECS, INLINE_FAN_DUCT_SIZES } from '../utils/equipmentCatalog';
 import { getPortableAcBtu, DEFAULT_REGISTER_CFM } from '../utils/roomThermal';
-import { DEFAULT_STAGE_DURATIONS, DEFAULT_STAGE_REQUIREMENTS, formatSimDateTime, HOP_CULTIVARS, PEPPER_CULTIVARS, getPlantTargetSize, getContainerSizeFactor } from '../utils/plantLifecycle';
-import { getDefaultItemDimensions, getDefaultSpatialPosition, getPlantContainerDimensions } from '../utils/spatial';
-import { generateSeedTraits, generateSporeTraits, getGeneticTier, SeedGeneticTraits, SporeGeneticTraits } from '../utils/genetics';
-import {
-  getFreeRackSlots, getInsertCellDimensions, getInsertCellVolumeGallons, getRackCapacity,
-  getRackSlotCode, getRackTiers, hasSeedTrays, TRAY_INSERTS, describeTierLevel
-} from '../utils/growRacks';
+import { getDefaultItemDimensions, getDefaultSpatialPosition } from '../utils/spatial';
+import { generateSporeTraits, SporeGeneticTraits } from '../utils/genetics';
+import { hasCells, isPlantPot, isRaisedBed } from '../utils/planters';
+import { getFill, INERT_MEDIA } from '../utils/planting';
+import { PlantForm } from './add/PlantForm';
+import { PlanterForm } from './add/PlanterForm';
 import {
   DEFAULT_NUTRIENT_EC_PPM, DEFAULT_NUTRIENT_PH, getReservoirDimensions, NUTRIENT_RESERVOIR_PRESETS, RESERVOIR_FED_SYSTEMS
 } from '../utils/nutrientReservoirs';
@@ -74,19 +51,19 @@ import {
 interface AddItemModalProps {
   room: Room;
   targetTentId?: string | null;
-  targetRackId?: string | null; // Open on the Plant tab, sowing into this wire shelf's seed trays
+  targetPlanterId?: string | null; // Plant in this tray, bed or pot; or put containers on it when it's a wire shelf
   isOpen: boolean;
   simTime?: number;
   onClose: () => void;
   onAddTent: (tent: Tent) => void;
   onAddItem: (item: Item, tentId?: string | null) => void;
-  onAddItems?: (items: Item[], tentId?: string | null) => void;
+  onAddItems: (items: Item[], tentId?: string | null) => void;
 }
 
 export const AddItemModal: React.FC<AddItemModalProps> = ({
   room,
   targetTentId,
-  targetRackId,
+  targetPlanterId,
   isOpen,
   simTime,
   onClose,
@@ -94,8 +71,8 @@ export const AddItemModal: React.FC<AddItemModalProps> = ({
   onAddItem,
   onAddItems,
 }) => {
-  const [activeTab, setActiveTab] = useState<'tent' | 'plant' | 'mushroom' | 'equipment' | 'person' | 'pet'>(
-    targetTentId ? 'plant' : 'tent'
+  const [activeTab, setActiveTab] = useState<'tent' | 'planter' | 'plant' | 'mushroom' | 'equipment' | 'person' | 'pet'>(
+    targetTentId ? 'planter' : 'tent'
   );
   const [selectedDestinationTentId, setSelectedDestinationTentId] = useState<string>(
     targetTentId || 'room'
@@ -107,25 +84,17 @@ export const AddItemModal: React.FC<AddItemModalProps> = ({
     if (isOpen && targetTentId) {
       setSelectedDestinationTentId(targetTentId);
       // Tents hold crops and gear only: no tent-in-tent, people or pets
-      setActiveTab(prev => prev === 'tent' || prev === 'person' || prev === 'pet' ? 'plant' : prev);
+      setActiveTab(prev => prev === 'tent' || prev === 'person' || prev === 'pet' ? 'planter' : prev);
     }
   }, [targetTentId, isOpen]);
 
-  // Sowing into seed trays: which wire shelf unit, shelf ('all' = every shelf), tray ('all' = every tray), how many
-  const [plantRackId, setPlantRackId] = useState('');
-  const [plantRackTier, setPlantRackTier] = useState<number | 'all'>('all');
-  const [plantRackTray, setPlantRackTray] = useState<number | 'all'>('all');
-  const [plantSowCount, setPlantSowCount] = useState<number | null>(null); // null = fill every free cell
-
-  // Opened from a rack's "Sow Seeds": go straight to planting into it
+  // Opened from a tray, bed or pot: plant in it. From a wire shelf: put containers on it.
+  const targetIsShelf = [...room.items, ...room.tents.flatMap(t => t.items)].some(i => i.id === targetPlanterId && isStorageShelf(i));
   React.useEffect(() => {
-    if (!isOpen || !targetRackId) return;
-    setActiveTab('plant');
-    setPlantRackId(targetRackId);
-    setPlantRackTier('all');
-    setPlantRackTray('all');
-    setPlantSowCount(null);
-  }, [isOpen, targetRackId]);
+    if (!isOpen || !targetPlanterId) return;
+    setActiveTab(targetIsShelf ? 'planter' : 'plant');
+    setSelectedDestinationTentId(targetTentId || 'room');
+  }, [isOpen, targetPlanterId]);
 
   // Fall back if the chosen tent no longer exists
   React.useEffect(() => {
@@ -144,43 +113,11 @@ export const AddItemModal: React.FC<AddItemModalProps> = ({
   const [customWidth, setCustomWidth] = useState(4);
   const [customHeight, setCustomHeight] = useState(6.5);
 
-  // Plant Form State
-  const [plantSpecies, setPlantSpecies] = useState<PlantSpecies>('Cannabis');
-  const [plantName, setPlantName] = useState('Gorilla Glue #4');
-  const [plantStrain, setPlantStrain] = useState('Sour Dubb x Chem Sister');
-  const [selectedHopIdx, setSelectedHopIdx] = useState(0);
-  const [selectedPepperIdx, setSelectedPepperIdx] = useState(0);
-  const [pepperFilterCategory, setPepperFilterCategory] = useState<'heirloom_pack' | 'all' | 'sweet_mild' | 'hot' | 'superhot'>('heirloom_pack');
-  const [pepperSearch, setPepperSearch] = useState('');
-  const [propagationType, setPropagationType] = useState<PropagationType>('seed');
-  const [plantStage, setPlantStage] = useState<PlantStage>('germination');
-  const [germinationDays, setGerminationDays] = useState(4);
-  const [rootingDays, setRootingDays] = useState(10);
-  const [seedlingDays, setSeedlingDays] = useState(8);
-  const [matureSeedlingDays, setMatureSeedlingDays] = useState(10);
-  const [vegDays, setVegDays] = useState(28);
-  const [flowerDays, setFlowerDays] = useState(60);
-  const [ripenDays, setRipenDays] = useState(10);
-  const [showAdvancedDurations, setShowAdvancedDurations] = useState(false);
-
-  // Seed & Spore Genetics State
-  const [seedGrade, setSeedGrade] = useState<'Certified High-Viability' | 'Standard Breeder Pack' | 'Exotic Wildcraft'>('Certified High-Viability');
-  const [seedTraits, setSeedTraits] = useState<SeedGeneticTraits>(() =>
-    generateSeedTraits('Cannabis', 'Gorilla Glue #4', 'seed', 'Certified High-Viability')
-  );
-
+  // Spore genetics
   const [sporeGrade, setSporeGrade] = useState<'Isolated Commercial LC' | 'Multi-Spore Syringe' | 'Wild Spore Print'>('Isolated Commercial LC');
   const [sporeTraits, setSporeTraits] = useState<SporeGeneticTraits>(() =>
     generateSporeTraits('Lion\'s Mane', 'Lion\'s Mane', 'Isolated Commercial LC')
   );
-
-  // Soil & Hydroponic Customization State
-  const [systemType, setSystemType] = useState<CultivationSystemType>('soil_container');
-  const [containerType, setContainerType] = useState<ContainerType>('fabric_pot');
-  const [containerVolume, setContainerVolume] = useState<number>(5);
-  const [growingMedium, setGrowingMedium] = useState<GrowingMedium>('living_organic_soil');
-  const [nutrientProgram, setNutrientProgram] = useState<NutrientProgram>('organic_living_soil');
-  const [showSoilCustomizer, setShowSoilCustomizer] = useState(true);
 
   // Mushroom Form State
   const [mushroomSpecies, setMushroomSpecies] = useState<MushroomSpecies>('Lion\'s Mane');
@@ -250,195 +187,6 @@ export const AddItemModal: React.FC<AddItemModalProps> = ({
     onClose();
   };
 
-  const handleCreatePlant = () => {
-    const now = simTime || Date.now();
-    const keyDates: PlantKeyDates = {
-      plantedDate: now
-    };
-
-    let calculatedAgeDays = 0;
-
-    if (propagationType === 'seed') {
-      if (plantStage === 'germination') {
-        calculatedAgeDays = 0;
-      } else if (plantStage === 'seedling') {
-        calculatedAgeDays = germinationDays;
-        keyDates.plantedDate = now - calculatedAgeDays * 86400000;
-        keyDates.sproutedDate = now;
-        keyDates.seedlingDate = now;
-      } else if (plantStage === 'mature_seedling') {
-        calculatedAgeDays = germinationDays + seedlingDays;
-        keyDates.plantedDate = now - calculatedAgeDays * 86400000;
-        keyDates.sproutedDate = now - seedlingDays * 86400000;
-        keyDates.seedlingDate = now - seedlingDays * 86400000;
-        keyDates.matureSeedlingDate = now;
-      } else if (plantStage === 'vegetative') {
-        calculatedAgeDays = germinationDays + seedlingDays + matureSeedlingDays;
-        keyDates.plantedDate = now - calculatedAgeDays * 86400000;
-        keyDates.sproutedDate = now - (seedlingDays + matureSeedlingDays) * 86400000;
-        keyDates.seedlingDate = now - (seedlingDays + matureSeedlingDays) * 86400000;
-        keyDates.matureSeedlingDate = now - matureSeedlingDays * 86400000;
-        keyDates.vegetativeDate = now;
-      } else if (plantStage === 'flowering') {
-        calculatedAgeDays = germinationDays + seedlingDays + matureSeedlingDays + vegDays;
-        keyDates.plantedDate = now - calculatedAgeDays * 86400000;
-        keyDates.sproutedDate = now - (seedlingDays + matureSeedlingDays + vegDays) * 86400000;
-        keyDates.seedlingDate = now - (seedlingDays + matureSeedlingDays + vegDays) * 86400000;
-        keyDates.matureSeedlingDate = now - (matureSeedlingDays + vegDays) * 86400000;
-        keyDates.vegetativeDate = now - vegDays * 86400000;
-        keyDates.floweringDate = now;
-      }
-    } else {
-      // Cutting / Clone
-      if (plantStage === 'rooting') {
-        calculatedAgeDays = 0;
-      } else if (plantStage === 'seedling') {
-        calculatedAgeDays = rootingDays;
-        keyDates.plantedDate = now - calculatedAgeDays * 86400000;
-        keyDates.rootedDate = now;
-        keyDates.seedlingDate = now;
-      } else if (plantStage === 'mature_seedling') {
-        calculatedAgeDays = rootingDays + seedlingDays;
-        keyDates.plantedDate = now - calculatedAgeDays * 86400000;
-        keyDates.rootedDate = now - seedlingDays * 86400000;
-        keyDates.seedlingDate = now - seedlingDays * 86400000;
-        keyDates.matureSeedlingDate = now;
-      } else if (plantStage === 'vegetative') {
-        calculatedAgeDays = rootingDays + seedlingDays + matureSeedlingDays;
-        keyDates.plantedDate = now - calculatedAgeDays * 86400000;
-        keyDates.rootedDate = now - (seedlingDays + matureSeedlingDays) * 86400000;
-        keyDates.seedlingDate = now - (seedlingDays + matureSeedlingDays) * 86400000;
-        keyDates.matureSeedlingDate = now - matureSeedlingDays * 86400000;
-        keyDates.vegetativeDate = now;
-      } else if (plantStage === 'flowering') {
-        calculatedAgeDays = rootingDays + seedlingDays + matureSeedlingDays + vegDays;
-        keyDates.plantedDate = now - calculatedAgeDays * 86400000;
-        keyDates.rootedDate = now - (seedlingDays + matureSeedlingDays + vegDays) * 86400000;
-        keyDates.seedlingDate = now - (seedlingDays + matureSeedlingDays + vegDays) * 86400000;
-        keyDates.matureSeedlingDate = now - (matureSeedlingDays + vegDays) * 86400000;
-        keyDates.vegetativeDate = now - vegDays * 86400000;
-        keyDates.floweringDate = now;
-      }
-    }
-
-    const isHop = plantSpecies === 'Hops';
-    const hopData = isHop ? HOP_CULTIVARS[selectedHopIdx] : null;
-    const isPepper = plantSpecies === 'Chili Pepper';
-    const pepperData = isPepper ? PEPPER_CULTIVARS[selectedPepperIdx] : null;
-
-    const initialPh = (growingMedium === 'hydroton_clay_pebbles' || growingMedium === 'rockwool_cubes' || growingMedium === 'rockwool_cubes_1in' || growingMedium === 'aeroponic_mist' || systemType === 'dwc' || systemType === 'ebb_and_flow' || systemType === 'aeroponics') ? 5.8 : 6.4;
-    const initialEc = nutrientProgram === 'water_only_flush' ? 300 : nutrientProgram === 'salt_mineral_ab' ? 1100 : 850;
-
-    // Start at the species' typical size for this stage & initial progress, scaled by pot volume
-    const initialProgress = plantStage === 'germination' || plantStage === 'rooting' ? 0 : 15;
-    const initialSize = getPlantTargetSize(
-      { species: plantSpecies, stage: plantStage, propagationType, stageProgress: initialProgress } as PlantItem,
-      getContainerSizeFactor(containerVolume)
-    );
-
-    const newPlant: PlantItem = {
-      id: `plant-${Date.now()}`,
-      name: plantName || (isHop && hopData ? `${hopData.name} Bine` : isPepper && pepperData ? (pepperData.name.toLowerCase().includes('pepper') || pepperData.name.toLowerCase().includes('bell') ? pepperData.name : `${pepperData.name} Pepper`) : `${plantSpecies} Pot`),
-      category: 'plant',
-      species: plantSpecies,
-      strainName: isHop && hopData 
-        ? `${hopData.variety} (${hopData.aromaProfile})` 
-        : isPepper && pepperData
-          ? `${pepperData.variety} (${pepperData.scovilleRating})`
-          : (plantStrain || plantSpecies),
-      propagationType,
-      stage: plantStage,
-      stageProgress: initialProgress,
-      ageDays: calculatedAgeDays,
-      currentStageDays: 0,
-      keyDates,
-      germinationDaysExpected: germinationDays,
-      rootingDaysExpected: rootingDays,
-      seedlingDaysExpected: seedlingDays,
-      matureSeedlingDaysExpected: matureSeedlingDays,
-      vegetativeDaysExpected: vegDays,
-      floweringDaysExpected: flowerDays,
-      ripeningDaysExpected: ripenDays,
-      stageRequirements: DEFAULT_STAGE_REQUIREMENTS,
-      health: 98,
-      soilMoisture: plantStage === 'germination' || plantStage === 'rooting' ? 82 : 72,
-      rootTempF: plantStage === 'germination' || plantStage === 'rooting' ? (isPepper ? 82.0 : 74.0) : 68.0,
-      nutrientLevel: 'balanced',
-      heightInches: parseFloat(initialSize.heightInches.toFixed(1)),
-      canopyWidthInches: parseFloat(initialSize.canopyWidthInches.toFixed(1)),
-      yieldPotentialGrams: isHop ? (hopData?.expectedYieldGrams || 400) : isPepper ? (pepperData?.expectedYieldGrams || 350) : plantSpecies === 'Cannabis' ? 130 : plantSpecies === 'Tomato' ? 220 : 85,
-      isHarvested: false,
-      dimensions: getDefaultItemDimensions({
-        category: 'plant',
-        species: plantSpecies,
-        stage: plantStage
-      }),
-      position: (() => {
-        const targetDims = selectedDestinationTentId && selectedDestinationTentId !== 'room' 
-          ? (room.tents.find(t => t.id === selectedDestinationTentId)?.dimensions || room.dimensions)
-          : room.dimensions;
-        const count = selectedDestinationTentId && selectedDestinationTentId !== 'room'
-          ? (room.tents.find(t => t.id === selectedDestinationTentId)?.items.length || 0)
-          : room.items.length;
-        return getDefaultSpatialPosition('plant', targetDims, count);
-      })(),
-      notes: `${propagationType === 'seed' ? 'Planted from seed for germination' : isHop ? 'Planted from dormant rhizome cutting' : 'Started from fresh vegetative cutting/clone'}.`,
-      systemType,
-      containerType,
-      containerVolumeGallons: containerVolume,
-      growingMedium,
-      nutrientProgram,
-      soilPh: initialPh,
-      ecTdsPpm: initialEc,
-      microbialHealth: (growingMedium === 'living_organic_soil' || growingMedium === 'native_garden_loam') ? 95 : 40,
-      aerationOxygenPct: (systemType === 'dwc' || systemType === 'aeroponics' || containerType === 'fabric_pot') ? 92 : 76,
-      reservoirTempF: (systemType === 'dwc' || systemType === 'ebb_and_flow') ? 68.0 : undefined,
-      alphaAcidsPct: isHop && hopData ? parseFloat(hopData.alphaAcids) || 7.5 : undefined,
-      scovilleHeatUnits: isPepper && pepperData ? pepperData.scovilleHeatUnits : undefined,
-      traits: { ...seedTraits, germinationOutcome: plantStage === 'germination' || plantStage === 'rooting' ? 'in_progress' : 'germinated' },
-    };
-
-    // Sown into a rack: one plant per free cell, each its own seed with its own genetics
-    if (sowRack && sowSlots.length > 0) {
-      const germinationOutcome = plantStage === 'germination' || plantStage === 'rooting' ? 'in_progress' : 'germinated';
-      const stamp = Date.now();
-      const sown: PlantItem[] = sowSlots.map((slot, i) => {
-        const insert = getRackTiers(sowRack)[slot.tier].insert;
-        const cellGallons = getInsertCellVolumeGallons(insert);
-        const size = getPlantTargetSize(
-          { species: plantSpecies, stage: plantStage, propagationType, stageProgress: initialProgress } as PlantItem,
-          getContainerSizeFactor(cellGallons)
-        );
-        const isEbbRack = sowRack.rackType === 'ebb_and_flow';
-        return {
-          ...newPlant,
-          id: `plant-${stamp}-${i}`,
-          name: `${newPlant.name} (${getRackSlotCode(sowRack, slot)})`,
-          rackSlot: slot,
-          systemType: isEbbRack ? 'ebb_and_flow' : newPlant.systemType,
-          growingMedium: isEbbRack && newPlant.growingMedium === 'living_organic_soil' ? 'hydroton_clay_pebbles' : newPlant.growingMedium,
-          soilPh: isEbbRack ? 5.8 : newPlant.soilPh,
-          reservoirTempF: isEbbRack ? 68.0 : newPlant.reservoirTempF,
-          containerType: TRAY_INSERTS[insert].kind === 'pot' ? 'tray_pot' : 'tray_cell',
-          containerVolumeGallons: cellGallons,
-          containerDimensions: getInsertCellDimensions(insert),
-          heightInches: parseFloat(size.heightInches.toFixed(1)),
-          canopyWidthInches: parseFloat(size.canopyWidthInches.toFixed(1)),
-          keyDates: { ...keyDates },
-          traits: { ...(i === 0 ? seedTraits : generateSeedTraits(plantSpecies, plantStrain, propagationType, seedGrade)), germinationOutcome }
-        };
-      });
-      const tentId = selectedDestinationTentId === 'room' ? null : selectedDestinationTentId;
-      if (onAddItems) onAddItems(sown, tentId);
-      else sown.forEach(p => onAddItem(p, tentId));
-      onClose();
-      return;
-    }
-
-    onAddItem(newPlant, selectedDestinationTentId === 'room' ? null : selectedDestinationTentId);
-    onClose();
-  };
-
   const handleCreateMushroom = () => {
     const targetDims = selectedDestinationTentId && selectedDestinationTentId !== 'room' 
       ? (room.tents.find(t => t.id === selectedDestinationTentId)?.dimensions || room.dimensions)
@@ -480,27 +228,17 @@ export const AddItemModal: React.FC<AddItemModalProps> = ({
   const heatMatOptions = getHeatMatOptions(destinationItems, destinationTent);
   const heatMatPlacement = heatMatOptions.some(o => o.value === eqMatTargetId) ? eqMatTargetId : heatMatOptions[0]?.value ?? '';
 
-  // What a new nutrient reservoir could feed anywhere in this room: racks (every shelf) and hydro plants
-  // not on a rack. By default it takes the ones in its own destination that nothing feeds yet.
+  // What a new nutrient reservoir could feed anywhere in this room: trays, beds and hydro plants or pots. By default it
+  // takes the hydro ones and trays in its own destination that nothing feeds yet.
   const roomLocations = [{ id: 'room', name: `${room.name} floor`, items: room.items }, ...room.tents.map(t => ({ id: t.id, name: t.name, items: t.items }))];
   const roomWideItems = roomLocations.flatMap(l => l.items);
   const alreadyFed = (id: string) => roomWideItems.some(i => i.category === 'equipment' && i.type === 'nutrient_reservoir' && (i.feedTargets ?? []).some(t => t.id === id));
-  const reservoirFeedOptions = roomLocations.flatMap(l => [
-    ...l.items.filter(hasSeedTrays).map(r => ({ id: r.id, local: l.id === selectedDestinationTentId, label: `${r.name} (every shelf) · ${l.name}` })),
-    ...l.items
-      .filter((i): i is PlantItem => i.category === 'plant' && !i.rackSlot && !!i.systemType && RESERVOIR_FED_SYSTEMS.includes(i.systemType))
-      .map(p => ({ id: p.id, local: l.id === selectedDestinationTentId, label: `${p.name} (${(p.systemType || '').replace(/_/g, ' ')}) · ${l.name}` }))
-  ]);
+  const reservoirFeedOptions = roomLocations.flatMap(l => l.items
+    .filter(i => hasCells(i)
+      || (isPlantPot(i) && INERT_MEDIA.includes(getFill(i)))
+      || (i.category === 'plant' && !i.rackSlot && !!i.systemType && RESERVOIR_FED_SYSTEMS.includes(i.systemType)))
+    .map(i => ({ id: i.id, local: l.id === selectedDestinationTentId && !isRaisedBed(i), label: `${i.name} · ${l.name}` })));
   const reservoirFeedIds = resFeedIds ?? reservoirFeedOptions.filter(o => o.local && !alreadyFed(o.id)).map(o => o.id);
-
-  // Wire shelves with seed trays in the chosen destination, and the free cells the plant form would sow into
-  const destinationRacks = destinationItems.filter(hasSeedTrays);
-  const sowRack = destinationRacks.find(r => r.id === plantRackId);
-  const sowTiers = sowRack ? getRackTiers(sowRack) : [];
-  const sowTier = plantRackTier !== 'all' && plantRackTier < sowTiers.length ? plantRackTier : undefined;
-  const sowTray = sowTier !== undefined && plantRackTray !== 'all' && plantRackTray < sowTiers[sowTier].trays ? plantRackTray : undefined;
-  const freeSowSlots = sowRack ? getFreeRackSlots(sowRack, destinationItems, sowTier, sowTray) : [];
-  const sowSlots = freeSowSlots.slice(0, plantSowCount === null ? freeSowSlots.length : Math.max(0, Math.min(freeSowSlots.length, plantSowCount)));
 
   // Portable A/Cs and supply registers condition the room itself, not a tent
   const isRoomOnly = (type: EquipmentType) => type === 'portable_ac' || type === 'hvac_register';
@@ -530,17 +268,6 @@ export const AddItemModal: React.FC<AddItemModalProps> = ({
     : getDefaultItemDimensions({ category: 'equipment', type: eqType });
   const equipmentTooBig = eqType !== 'grow_light' && !fits(equipmentDims);
 
-  // A plant's pot plus the size it starts at
-  const potFits = (type: ContainerType, gallons: number) => fits(getPlantContainerDimensions(type, gallons));
-  const newPlantSize = getPlantTargetSize(
-    { species: plantSpecies, stage: plantStage, propagationType, stageProgress: plantStage === 'germination' || plantStage === 'rooting' ? 0 : 15 } as PlantItem,
-    getContainerSizeFactor(containerVolume)
-  );
-  const potDims = getPlantContainerDimensions(containerType, containerVolume);
-  const plantTooBig = sowRack || !destinationTent ? null
-    : !fits(potDims) ? `This pot (${inches(potDims)}) doesn't fit in ${destinationTent.name}.`
-    : !fits({ ...potDims, height: potDims.height + newPlantSize.heightInches / 12 }) ? `At this stage it's too tall for ${destinationTent.name}.`
-    : null;
   const mushroomFits = (type: MushroomItem['containerType']) => fits(getDefaultItemDimensions({ category: 'mushroom', containerType: type }));
 
   const handleCreateEquipment = () => {
@@ -609,7 +336,7 @@ export const AddItemModal: React.FC<AddItemModalProps> = ({
       newEq.dimensions = getReservoirDimensions(resLiters);
     }
     if (eqType === 'storage_shelf') {
-      Object.assign(newEq, { powerWatts: 0, setting: 0, dimensions: shelf.dimensions, shelfHeightsIn: getShelfHeightsIn(shelf), shelfCasters: shelf.shelfCasters, rackTiers: shelf.rackTiers });
+      Object.assign(newEq, { powerWatts: 0, setting: 0, dimensions: shelf.dimensions, shelfHeightsIn: getShelfHeightsIn(shelf), shelfCasters: shelf.shelfCasters });
     }
     if (eqType === 'grow_light' && destinationTent) {
       // Small tents take a smaller fixture
@@ -710,7 +437,7 @@ export const AddItemModal: React.FC<AddItemModalProps> = ({
             </div>
             <div>
               <h3 className="text-base font-bold text-zinc-100">Add to Grow Operation</h3>
-              <p className="text-xs text-zinc-400">Choose tents, crops or climate gear</p>
+              <p className="text-xs text-zinc-400">Tents, containers, crops and gear</p>
             </div>
           </div>
           <button
@@ -722,7 +449,7 @@ export const AddItemModal: React.FC<AddItemModalProps> = ({
         </div>
 
         {/* Tab Selection */}
-        <div className={`grid gap-2 my-4 ${targetTentId ? 'grid-cols-3' : 'grid-cols-3 sm:grid-cols-6'}`}>
+        <div className={`grid gap-2 my-4 ${targetTentId ? 'grid-cols-4' : 'grid-cols-4 sm:grid-cols-7'}`}>
           {!targetTentId && (
             <button
               onClick={() => setActiveTab('tent')}
@@ -736,6 +463,18 @@ export const AddItemModal: React.FC<AddItemModalProps> = ({
               <span>Tent</span>
             </button>
           )}
+
+          <button
+            onClick={() => setActiveTab('planter')}
+            className={`py-2 px-2.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 border transition-all ${
+              activeTab === 'planter'
+                ? 'bg-lime-700 border-lime-600 text-white shadow-sm'
+                : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+            }`}
+          >
+            <Layers className="w-3.5 h-3.5 shrink-0" />
+            <span>Pots &amp; Trays</span>
+          </button>
 
           <button
             onClick={() => setActiveTab('plant')}
@@ -802,18 +541,18 @@ export const AddItemModal: React.FC<AddItemModalProps> = ({
           )}
         </div>
 
-        {/* Destination Target (crops and gear; people and pets always go in the room) */}
-        {activeTab !== 'tent' && activeTab !== 'person' && activeTab !== 'pet' && (
+        {/* Destination Target (plants go into a container, people and pets into the room) */}
+        {activeTab !== 'tent' && activeTab !== 'plant' && activeTab !== 'person' && activeTab !== 'pet' && (
           <div className="mb-4 bg-zinc-950/70 border border-zinc-800 rounded-xl p-3">
             <label className="text-xs font-semibold text-zinc-300 block mb-1">
-              Select Placement Destination:
+              Where
             </label>
             <select
               value={selectedDestinationTentId}
               onChange={e => setSelectedDestinationTentId(e.target.value)}
               className="w-full bg-zinc-900 border border-zinc-750 rounded-lg px-3 py-1.5 text-xs text-zinc-200 focus:outline-none focus:border-emerald-500"
             >
-              <option value="room">{room.name} (Freestanding Room Floor)</option>
+              <option value="room">{room.name} (room floor)</option>
               {room.tents.map(t => (
                 <option key={t.id} value={t.id}>{t.name} ({t.dimensions.length}x{t.dimensions.width}ft)</option>
               ))}
@@ -1005,955 +744,29 @@ export const AddItemModal: React.FC<AddItemModalProps> = ({
           </div>
         )}
 
-        {/* 2. PLANT FORM */}
+        {/* 2. CONTAINERS, and the plants that go in them */}
+        {activeTab === 'planter' && (
+          <PlanterForm
+            key={selectedDestinationTentId}
+            room={room}
+            tentId={selectedDestinationTentId === 'room' ? null : selectedDestinationTentId}
+            shelfId={targetIsShelf ? targetPlanterId : null}
+            onPlace={onAddItem}
+            onAdd={onAddItems}
+            onClose={onClose}
+          />
+        )}
         {activeTab === 'plant' && (
-          <div className="space-y-4">
-            <div>
-              <label className="text-xs font-semibold text-zinc-300 block mb-1">Botanical Species</label>
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                {(['Cannabis', 'Hops', 'Tomato', 'Chili Pepper', 'Basil'] as PlantSpecies[]).map(s => (
-                  <button
-                    key={s}
-                    type="button"
-                    onClick={() => {
-                      setPlantSpecies(s);
-                      if (s === 'Hops') {
-                        const h = HOP_CULTIVARS[selectedHopIdx];
-                        setPlantName(`${h.name} Bine`);
-                        setPlantStrain(h.variety);
-                        setContainerType('raised_bed_cedar');
-                        setSystemType('raised_bed');
-                        setContainerVolume(30);
-                        setGrowingMedium('living_organic_soil');
-                        setNutrientProgram('organic_living_soil');
-                        setVegDays(45);
-                        setFlowerDays(h.floweringDays);
-                      } else if (s === 'Cannabis') {
-                        setPlantName('Gorilla Glue #4');
-                        setPlantStrain('Sour Dubb x Chem Sister');
-                      } else if (s === 'Tomato') {
-                        setPlantName('Cherokee Purple');
-                        setPlantStrain('Heirloom Beefsteak');
-                        setGerminationDays(6);
-                        setVegDays(28);
-                        setFlowerDays(45);
-                      } else if (s === 'Chili Pepper') {
-                        const p = PEPPER_CULTIVARS[selectedPepperIdx] || PEPPER_CULTIVARS[0];
-                        setPlantName(p.name.toLowerCase().includes('pepper') || p.name.toLowerCase().includes('bell') ? p.name : `${p.name} Pepper`);
-                        setPlantStrain(p.variety);
-                        setGerminationDays(p.germinationDaysExpected);
-                        setSeedlingDays(p.seedlingDaysExpected);
-                        setMatureSeedlingDays(p.matureSeedlingDaysExpected);
-                        setVegDays(p.vegetativeDaysExpected);
-                        setFlowerDays(p.floweringDaysExpected);
-                        setRipenDays(p.ripeningDaysExpected);
-                      } else {
-                        setPlantName('Sweet Genovese Basil');
-                        setPlantStrain('Ocimum basilicum');
-                        setGerminationDays(5);
-                        setVegDays(21);
-                        setFlowerDays(30);
-                      }
-                    }}
-                    className={`py-2 px-3 rounded-xl text-xs font-medium border text-left flex items-center justify-between ${
-                      plantSpecies === s
-                        ? 'bg-emerald-950/80 border-emerald-500 text-emerald-300'
-                        : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:border-zinc-700'
-                    }`}
-                  >
-                    <span>{s === 'Hops' ? '🍺 Hops' : s === 'Chili Pepper' ? '🌶️ Chili Pepper' : s}</span>
-                    {plantSpecies === s && <Check className="w-3.5 h-3.5 text-emerald-400" />}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {plantSpecies === 'Hops' && (
-              <div className="p-3 bg-amber-950/20 border border-amber-800/60 rounded-xl space-y-2">
-                <div className="flex items-center justify-between">
-                  <label className="text-xs font-bold text-amber-300 flex items-center gap-1.5">
-                    <span>🍺 Craft Hop Cultivars (Humulus lupulus)</span>
-                  </label>
-                  <span className="text-[10px] text-amber-400/80 font-mono">Trellis Bine Climber</span>
-                </div>
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                  {HOP_CULTIVARS.map((hop, idx) => (
-                    <button
-                      key={hop.name}
-                      type="button"
-                      onClick={() => {
-                        setSelectedHopIdx(idx);
-                        setPlantName(`${hop.name} Bine`);
-                        setPlantStrain(hop.variety);
-                        setFlowerDays(hop.floweringDays);
-                      }}
-                      className={`p-2.5 rounded-lg border text-left text-xs transition-all ${
-                        selectedHopIdx === idx
-                          ? 'bg-amber-900/40 border-amber-500 text-amber-200 ring-1 ring-amber-500/50'
-                          : 'bg-zinc-950/80 border-zinc-800 text-zinc-400 hover:border-zinc-700'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between font-bold text-zinc-100">
-                        <span>{hop.name.replace(' Hops', '')}</span>
-                        <span className="text-[10px] text-amber-400 font-mono">{hop.alphaAcids}</span>
-                      </div>
-                      <div className="text-[10px] text-zinc-400 mt-1 line-clamp-1">{hop.aromaProfile}</div>
-                      <div className="text-[9px] text-zinc-500 mt-0.5 capitalize">{hop.growthVigor} vigor · {hop.floweringDays}d bloom</div>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {plantSpecies === 'Chili Pepper' && (() => {
-              const filteredPeppers = PEPPER_CULTIVARS.filter((p) => {
-                if (pepperFilterCategory === 'heirloom_pack' && !p.seedPackDetails) return false;
-                if (pepperFilterCategory === 'sweet_mild' && p.heatLevel !== 'sweet' && p.heatLevel !== 'mild') return false;
-                if (pepperFilterCategory === 'hot' && p.heatLevel !== 'medium' && p.heatLevel !== 'hot') return false;
-                if (pepperFilterCategory === 'superhot' && p.heatLevel !== 'superhot') return false;
-
-                if (pepperSearch.trim()) {
-                  const q = pepperSearch.toLowerCase();
-                  return (
-                    p.name.toLowerCase().includes(q) ||
-                    p.variety.toLowerCase().includes(q) ||
-                    p.description.toLowerCase().includes(q) ||
-                    p.scovilleRating.toLowerCase().includes(q)
-                  );
-                }
-                return true;
-              });
-
-              const heirloomCount = PEPPER_CULTIVARS.filter(p => !!p.seedPackDetails).length;
-              const sweetMildCount = PEPPER_CULTIVARS.filter(p => p.heatLevel === 'sweet' || p.heatLevel === 'mild').length;
-              const hotCount = PEPPER_CULTIVARS.filter(p => p.heatLevel === 'medium' || p.heatLevel === 'hot').length;
-              const superhotCount = PEPPER_CULTIVARS.filter(p => p.heatLevel === 'superhot').length;
-
-              return (
-                <div className="p-3 bg-red-950/20 border border-red-800/60 rounded-xl space-y-3">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 border-b border-red-900/30 pb-2">
-                    <div>
-                      <label className="text-xs font-bold text-red-200 flex items-center gap-1.5">
-                        <Flame className="w-3.5 h-3.5 text-red-400" />
-                        <span>Chili &amp; Sweet Pepper Cultivars (Capsicum)</span>
-                      </label>
-                      <p className="text-[10px] text-zinc-400 mt-0.5">
-                        Featuring the 14 Sweet &amp; Hot Heirloom Seeds Pack (Anaheim, Big Jim, California Wonder, Cubanelle, Habanero, Serrano...)
-                      </p>
-                    </div>
-                    <span className="text-[10px] text-amber-300/90 font-mono bg-amber-950/60 px-2 py-0.5 rounded border border-amber-800/60 self-start sm:self-auto">
-                      ⚡ Bottom Heat 80-86°F Recommended
-                    </span>
-                  </div>
-
-                  {/* Filter tabs & Search Bar */}
-                  <div className="flex flex-col sm:flex-row gap-2 items-stretch sm:items-center justify-between">
-                    <div className="flex items-center gap-1 overflow-x-auto pb-1 sm:pb-0 scrollbar-none text-[11px]">
-                      <button
-                        type="button"
-                        onClick={() => setPepperFilterCategory('heirloom_pack')}
-                        className={`px-2.5 py-1 rounded-md font-medium whitespace-nowrap transition-all flex items-center gap-1 ${
-                          pepperFilterCategory === 'heirloom_pack'
-                            ? 'bg-red-800/90 text-red-100 shadow-sm border border-red-600'
-                            : 'bg-zinc-900/80 text-zinc-400 hover:text-zinc-200 border border-zinc-800'
-                        }`}
-                      >
-                        <Sprout className="w-3 h-3 text-emerald-400" />
-                        <span>14 Heirloom Pack</span>
-                        <span className="text-[9px] opacity-80 font-mono">({heirloomCount})</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setPepperFilterCategory('all')}
-                        className={`px-2.5 py-1 rounded-md font-medium whitespace-nowrap transition-all ${
-                          pepperFilterCategory === 'all'
-                            ? 'bg-zinc-800 text-zinc-100 shadow-sm border border-zinc-600'
-                            : 'bg-zinc-900/80 text-zinc-400 hover:text-zinc-200 border border-zinc-800'
-                        }`}
-                      >
-                        <span>All ({PEPPER_CULTIVARS.length})</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setPepperFilterCategory('sweet_mild')}
-                        className={`px-2.5 py-1 rounded-md font-medium whitespace-nowrap transition-all ${
-                          pepperFilterCategory === 'sweet_mild'
-                            ? 'bg-blue-900/80 text-blue-200 shadow-sm border border-blue-700'
-                            : 'bg-zinc-900/80 text-zinc-400 hover:text-zinc-200 border border-zinc-800'
-                        }`}
-                      >
-                        <span>Sweet &amp; Mild ({sweetMildCount})</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setPepperFilterCategory('hot')}
-                        className={`px-2.5 py-1 rounded-md font-medium whitespace-nowrap transition-all ${
-                          pepperFilterCategory === 'hot'
-                            ? 'bg-amber-900/80 text-amber-200 shadow-sm border border-amber-700'
-                            : 'bg-zinc-900/80 text-zinc-400 hover:text-zinc-200 border border-zinc-800'
-                        }`}
-                      >
-                        <span>Medium &amp; Hot ({hotCount})</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setPepperFilterCategory('superhot')}
-                        className={`px-2.5 py-1 rounded-md font-medium whitespace-nowrap transition-all ${
-                          pepperFilterCategory === 'superhot'
-                            ? 'bg-rose-900/80 text-rose-200 shadow-sm border border-rose-700'
-                            : 'bg-zinc-900/80 text-zinc-400 hover:text-zinc-200 border border-zinc-800'
-                        }`}
-                      >
-                        <span>Superhot ({superhotCount})</span>
-                      </button>
-                    </div>
-
-                    <div className="relative sm:w-44 shrink-0">
-                      <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 top-2 pointer-events-none" />
-                      <input
-                        type="text"
-                        placeholder="Search peppers..."
-                        value={pepperSearch}
-                        onChange={(e) => setPepperSearch(e.target.value)}
-                        className="w-full bg-zinc-950/90 border border-zinc-800 rounded-md pl-8 pr-2 py-1 text-xs text-zinc-200 placeholder-zinc-500 focus:outline-none focus:border-red-500"
-                      />
-                    </div>
-                  </div>
-
-                  {/* Cultivar Cards Grid */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2 max-h-[340px] overflow-y-auto pr-1">
-                    {filteredPeppers.map((pepper) => {
-                      const realIdx = PEPPER_CULTIVARS.findIndex((p) => p.name === pepper.name);
-                      const isSelected = selectedPepperIdx === realIdx;
-
-                      return (
-                        <button
-                          key={pepper.name}
-                          type="button"
-                          onClick={() => {
-                            setSelectedPepperIdx(realIdx);
-                            const cleanName = pepper.name.toLowerCase().includes('pepper') || pepper.name.toLowerCase().includes('bell')
-                              ? pepper.name
-                              : `${pepper.name} Pepper`;
-                            setPlantName(cleanName);
-                            setPlantStrain(pepper.variety);
-                            setGerminationDays(pepper.germinationDaysExpected);
-                            setSeedlingDays(pepper.seedlingDaysExpected);
-                            setMatureSeedlingDays(pepper.matureSeedlingDaysExpected);
-                            setVegDays(pepper.vegetativeDaysExpected);
-                            setFlowerDays(pepper.floweringDaysExpected);
-                            setRipenDays(pepper.ripeningDaysExpected);
-                          }}
-                          className={`p-2.5 rounded-lg border text-left text-xs transition-all flex flex-col justify-between ${
-                            isSelected
-                              ? 'bg-red-950/70 border-red-500 text-red-100 ring-1 ring-red-500/60 shadow-md'
-                              : 'bg-zinc-950/80 border-zinc-800/90 text-zinc-400 hover:border-zinc-700 hover:bg-zinc-900/60'
-                          }`}
-                        >
-                          <div>
-                            <div className="flex items-start justify-between gap-1.5 font-bold text-zinc-100">
-                              <span className="truncate">{pepper.name}</span>
-                              <span className={`text-[9px] font-mono px-1.5 py-0.5 rounded border shrink-0 ${pepper.heatBadgeColor}`}>
-                                {pepper.scovilleRating.split(' ')[0]} SHU
-                              </span>
-                            </div>
-
-                            {/* Heirloom seed pack badge if applicable */}
-                            {pepper.seedPackDetails && (
-                              <div className="flex items-center gap-1.5 mt-1">
-                                <span className="bg-emerald-950/70 text-emerald-300 border border-emerald-800/60 text-[9px] px-1.5 py-0.2 rounded font-medium">
-                                  🌱 Heirloom Pack
-                                </span>
-                                <span className="text-[9px] text-zinc-400 font-mono">
-                                  ~{pepper.seedPackDetails.approxSeeds} seeds · {pepper.seedPackDetails.germinationRatePct}% germ
-                                </span>
-                              </div>
-                            )}
-
-                            <div className="text-[10px] text-zinc-400 mt-1 line-clamp-2 leading-relaxed">
-                              {pepper.description}
-                            </div>
-                          </div>
-
-                          <div className="mt-2 pt-1.5 border-t border-zinc-800/60 flex items-center justify-between text-[9px] text-zinc-500 font-mono">
-                            <span>
-                              {pepper.seedPackDetails ? pepper.seedPackDetails.harvestDaysRange : `${pepper.germinationDaysExpected + pepper.vegetativeDaysExpected + pepper.floweringDaysExpected}d cycle`}
-                            </span>
-                            <span>
-                              {pepper.seedPackDetails ? `Zone ${pepper.seedPackDetails.hardinessZones}` : `${pepper.optimalGerminationTempF}°F germ`}
-                            </span>
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              );
-            })()}
-
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="text-xs font-semibold text-zinc-300 block mb-1">Plant Name</label>
-                <input
-                  type="text"
-                  value={plantName}
-                  onChange={e => setPlantName(e.target.value)}
-                  className="w-full bg-zinc-950 border border-zinc-800 focus:border-emerald-500 rounded-lg px-3 py-1.5 text-xs text-zinc-200"
-                />
-              </div>
-              <div>
-                <label className="text-xs font-semibold text-zinc-300 block mb-1">Strain / Lineage</label>
-                <input
-                  type="text"
-                  value={plantStrain}
-                  onChange={e => setPlantStrain(e.target.value)}
-                  className="w-full bg-zinc-950 border border-zinc-800 focus:border-emerald-500 rounded-lg px-3 py-1.5 text-xs text-zinc-200"
-                />
-              </div>
-            </div>
-
-            {/* Propagation Method Selection */}
-            <div>
-              <label className="text-xs font-semibold text-zinc-300 block mb-1">Propagation Origin</label>
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPropagationType('seed');
-                    if (plantStage === 'rooting') setPlantStage('germination');
-                  }}
-                  className={`p-2.5 rounded-xl text-xs font-medium border text-left transition-all ${
-                    propagationType === 'seed'
-                      ? 'bg-emerald-950 border-emerald-500 text-emerald-200 ring-1 ring-emerald-500/50'
-                      : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:border-zinc-700'
-                  }`}
-                >
-                  <div className="flex items-center gap-1.5 font-bold mb-0.5">
-                    <span>🌱 From Seed</span>
-                    {propagationType === 'seed' && <Check className="w-3.5 h-3.5 text-emerald-400 ml-auto" />}
-                  </div>
-                  <span className="text-[10px] text-zinc-400 block">Sown for germination; tracks sprouted milestone date.</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPropagationType('cutting');
-                    if (plantStage === 'germination') setPlantStage('rooting');
-                  }}
-                  className={`p-2.5 rounded-xl text-xs font-medium border text-left transition-all ${
-                    propagationType === 'cutting'
-                      ? 'bg-teal-950 border-teal-500 text-teal-200 ring-1 ring-teal-500/50'
-                      : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:border-zinc-700'
-                  }`}
-                >
-                  <div className="flex items-center gap-1.5 font-bold mb-0.5">
-                    <span>✂️ From Cutting / Clone</span>
-                    {propagationType === 'cutting' && <Check className="w-3.5 h-3.5 text-teal-400 ml-auto" />}
-                  </div>
-                  <span className="text-[10px] text-zinc-400 block">Taken from mother plant; tracks rooted milestone date.</span>
-                </button>
-              </div>
-            </div>
-
-            {/* Seed Genetics & Trait Variability Panel */}
-            {propagationType === 'seed' ? (
-              (() => {
-                const tierInfo = getGeneticTier(seedTraits.germinationVigor, seedTraits.viabilityPct, seedTraits.yieldMultiplier);
-                return (
-                  <div className="border border-emerald-900/60 bg-emerald-950/20 rounded-xl p-3 space-y-2.5">
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-2">
-                        <div className="p-1.5 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-emerald-400">
-                          <Dna className="w-4 h-4" />
-                        </div>
-                        <div>
-                          <h4 className="text-xs font-bold text-emerald-300 flex items-center gap-1.5">
-                            Seed Genetics &amp; Phenotypic Variability
-                            <span className={`text-[10px] font-mono px-1.5 py-0.2 rounded border ${tierInfo.badgeColor}`}>
-                              Tier {tierInfo.tier} · {tierInfo.label}
-                            </span>
-                          </h4>
-                          <p className="text-[10px] text-zinc-400">Real seeds exhibit natural viability rates, growth vigor, and unique expression.</p>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setSeedTraits(generateSeedTraits(plantSpecies, plantStrain, 'seed', seedGrade))}
-                        className="flex items-center gap-1 px-2 py-1 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-300 border border-zinc-700 text-[11px] font-medium transition-colors"
-                        title="Roll another seed from this lineage"
-                      >
-                        <RefreshCw className="w-3 h-3 text-emerald-400" />
-                        <span>Roll Pheno</span>
-                      </button>
-                    </div>
-
-                    {/* Seed Grade Selection */}
-                    <div>
-                      <label className="text-[10px] font-semibold text-zinc-400 block mb-1">Breeder Grade / Seed Source</label>
-                      <div className="grid grid-cols-3 gap-1.5">
-                        {(['Certified High-Viability', 'Standard Breeder Pack', 'Exotic Wildcraft'] as const).map(grade => (
-                          <button
-                            key={grade}
-                            type="button"
-                            onClick={() => {
-                              setSeedGrade(grade);
-                              setSeedTraits(generateSeedTraits(plantSpecies, plantStrain, 'seed', grade));
-                            }}
-                            className={`p-1.5 rounded-lg text-left border transition-all ${
-                              seedGrade === grade
-                                ? 'bg-emerald-950/80 border-emerald-500 text-emerald-200'
-                                : 'bg-zinc-900/80 border-zinc-800 text-zinc-400 hover:text-zinc-200'
-                            }`}
-                          >
-                            <div className="font-semibold text-[10px] truncate">{grade}</div>
-                            <div className="text-[9px] text-zinc-500">
-                              {grade === 'Certified High-Viability' ? '96%+ Viable' : grade === 'Standard Breeder Pack' ? '85-92% Viable' : '70-85% Viable'}
-                            </div>
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    {/* Live Trait Radar Card */}
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 bg-zinc-950/60 border border-zinc-800/80 rounded-lg p-2 text-[11px]">
-                      <div>
-                        <span className="text-zinc-500 block text-[9px] uppercase font-mono">Viability</span>
-                        <span className="font-mono font-bold text-emerald-400">{seedTraits.viabilityPct}%</span>
-                      </div>
-                      <div>
-                        <span className="text-zinc-500 block text-[9px] uppercase font-mono">Germ Vigor</span>
-                        <span className="font-mono font-bold text-teal-400">{seedTraits.germinationVigor.toFixed(2)}x</span>
-                      </div>
-                      <div>
-                        <span className="text-zinc-500 block text-[9px] uppercase font-mono">Growth Rate</span>
-                        <span className="font-mono font-bold text-sky-400">{seedTraits.growthRateMultiplier.toFixed(2)}x</span>
-                      </div>
-                      <div>
-                        <span className="text-zinc-500 block text-[9px] uppercase font-mono">Yield Potential</span>
-                        <span className="font-mono font-bold text-amber-400">{seedTraits.yieldMultiplier.toFixed(2)}x</span>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-1.5 text-[10px] text-zinc-400 bg-zinc-900/40 rounded px-2 py-1">
-                      <span className="text-emerald-400 font-semibold">Phenotype:</span>
-                      <span className="truncate italic">"{seedTraits.phenotypeName}"</span>
-                    </div>
-                  </div>
-                );
-              })()
-            ) : (
-              <div className="border border-teal-900/40 bg-teal-950/20 rounded-xl p-2.5 flex items-center gap-2 text-xs text-teal-300">
-                <span className="text-base">✂️</span>
-                <span><strong>Asexual Clone:</strong> Genetically uniform duplicate of donor mother plant (1.00x fixed baseline vigor).</span>
-              </div>
-            )}
-
-            {/* Starting Lifecycle Stage */}
-            <div>
-              <div className="flex items-center justify-between mb-1">
-                <label className="text-xs font-semibold text-zinc-300">Starting Lifecycle Stage</label>
-                <span className="text-[10px] font-mono text-emerald-400">
-                  {plantStage.replace('_', ' ').toUpperCase()}
-                </span>
-              </div>
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
-                {(propagationType === 'seed' 
-                  ? [
-                      { id: 'germination', label: 'Germination', desc: 'Day 0 Seed' },
-                      { id: 'seedling', label: 'Seedling', desc: 'Early Sprout' },
-                      { id: 'mature_seedling', label: 'Mature Seedling', desc: 'True Leaves' },
-                      { id: 'vegetative', label: 'Vegetative', desc: 'Foliage Veg' },
-                      { id: 'flowering', label: 'Flowering', desc: 'Bloom Cycle' }
-                    ]
-                  : [
-                      { id: 'rooting', label: 'Rooting', desc: 'Fresh Clone' },
-                      { id: 'seedling', label: 'Rooted Clone', desc: 'Roots Struck' },
-                      { id: 'mature_seedling', label: 'Mature Clone', desc: 'Established' },
-                      { id: 'vegetative', label: 'Vegetative', desc: 'Active Veg' },
-                      { id: 'flowering', label: 'Flowering', desc: 'Bloom Cycle' }
-                    ]
-                ).map(st => (
-                  <button
-                    key={st.id}
-                    type="button"
-                    onClick={() => setPlantStage(st.id as PlantStage)}
-                    className={`py-2 px-1.5 rounded-lg text-xs font-medium border text-center transition-all ${
-                      plantStage === st.id
-                        ? 'bg-emerald-950 border-emerald-500 text-emerald-300 ring-1 ring-emerald-500'
-                        : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-zinc-200'
-                    }`}
-                  >
-                    <span className="font-semibold block truncate text-[11px]">{st.label}</span>
-                    <span className="text-[9px] text-zinc-500 block truncate">{st.desc}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Key Date Log Preview Banner */}
-            <div className="p-3 bg-zinc-950/70 border border-zinc-800 rounded-xl space-y-1.5">
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-zinc-400 flex items-center gap-1.5 font-medium">
-                  <Clock className="w-3.5 h-3.5 text-amber-400" />
-                  Initial Milestone Date:
-                </span>
-                <span className="font-mono text-zinc-200 font-bold">
-                  {formatSimDateTime(simTime || Date.now())}
-                </span>
-              </div>
-              <p className="text-[11px] text-zinc-400">
-                {propagationType === 'seed' 
-                  ? `Sowing date logged as ${formatSimDateTime(simTime || Date.now())}. The simulation will automatically calculate when the seed sprouts, enters early seedling, mature seedling, and vegetative phase based on your tent's root warmth, moisture, and VPD.`
-                  : `Cutting date logged as ${formatSimDateTime(simTime || Date.now())}. The simulation tracks rooting success based on humidity dome moisture, gentle lighting, and root substrate warmth.`}
-              </p>
-            </div>
-
-            {/* Cultivar Stage Durations (Expandable) */}
-            <div className="border border-zinc-800 rounded-xl bg-zinc-950/50 overflow-hidden">
-              <button
-                type="button"
-                onClick={() => setShowAdvancedDurations(!showAdvancedDurations)}
-                className="w-full px-3 py-2 flex items-center justify-between text-xs text-zinc-300 hover:bg-zinc-900/50 transition-colors"
-              >
-                <span className="font-semibold flex items-center gap-1.5">
-                  <SlidersHorizontal className="w-3.5 h-3.5 text-emerald-400" />
-                  Cultivar Stage Durations &amp; Phenotype Timings
-                </span>
-                <span className="text-[11px] text-emerald-400 font-mono">
-                  {showAdvancedDurations ? '▲ Hide' : '▼ Customize Days'}
-                </span>
-              </button>
-
-              {showAdvancedDurations && (
-                <div className="p-3 pt-1 border-t border-zinc-850 space-y-2.5 text-xs">
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                    {propagationType === 'seed' ? (
-                      <div>
-                        <label className="text-[10px] text-zinc-400 block mb-0.5">Germination (Days)</label>
-                        <input
-                          type="number"
-                          min="1"
-                          max="20"
-                          value={germinationDays}
-                          onChange={e => setGerminationDays(Math.max(1, parseInt(e.target.value) || 1))}
-                          className="w-full bg-zinc-900 border border-zinc-800 rounded px-2 py-1 font-mono text-zinc-200"
-                        />
-                      </div>
-                    ) : (
-                      <div>
-                        <label className="text-[10px] text-zinc-400 block mb-0.5">Rooting (Days)</label>
-                        <input
-                          type="number"
-                          min="3"
-                          max="30"
-                          value={rootingDays}
-                          onChange={e => setRootingDays(Math.max(3, parseInt(e.target.value) || 3))}
-                          className="w-full bg-zinc-900 border border-zinc-800 rounded px-2 py-1 font-mono text-zinc-200"
-                        />
-                      </div>
-                    )}
-                    <div>
-                      <label className="text-[10px] text-zinc-400 block mb-0.5">Seedling Phase (Days)</label>
-                      <input
-                        type="number"
-                        min="3"
-                        max="25"
-                        value={seedlingDays}
-                        onChange={e => setSeedlingDays(Math.max(3, parseInt(e.target.value) || 3))}
-                        className="w-full bg-zinc-900 border border-zinc-800 rounded px-2 py-1 font-mono text-zinc-200"
-                      />
-                    </div>
-                    <div>
-                      <label className="text-[10px] text-zinc-400 block mb-0.5">Mature Seedling (Days)</label>
-                      <input
-                        type="number"
-                        min="4"
-                        max="30"
-                        value={matureSeedlingDays}
-                        onChange={e => setMatureSeedlingDays(Math.max(4, parseInt(e.target.value) || 4))}
-                        className="w-full bg-zinc-900 border border-zinc-800 rounded px-2 py-1 font-mono text-zinc-200"
-                      />
-                    </div>
-                    <div>
-                      <label className="text-[10px] text-zinc-400 block mb-0.5">Vegetative (Days)</label>
-                      <input
-                        type="number"
-                        min="10"
-                        max="90"
-                        value={vegDays}
-                        onChange={e => setVegDays(Math.max(10, parseInt(e.target.value) || 10))}
-                        className="w-full bg-zinc-900 border border-zinc-800 rounded px-2 py-1 font-mono text-zinc-200"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-2">
-                    <div>
-                      <label className="text-[10px] text-zinc-400 block mb-0.5">Flowering Bloom (Days)</label>
-                      <input
-                        type="number"
-                        min="30"
-                        max="120"
-                        value={flowerDays}
-                        onChange={e => setFlowerDays(Math.max(30, parseInt(e.target.value) || 30))}
-                        className="w-full bg-zinc-900 border border-zinc-800 rounded px-2 py-1 font-mono text-zinc-200"
-                      />
-                    </div>
-                    <div>
-                      <label className="text-[10px] text-zinc-400 block mb-0.5">Ripening Window (Days)</label>
-                      <input
-                        type="number"
-                        min="5"
-                        max="30"
-                        value={ripenDays}
-                        onChange={e => setRipenDays(Math.max(5, parseInt(e.target.value) || 5))}
-                        className="w-full bg-zinc-900 border border-zinc-800 rounded px-2 py-1 font-mono text-zinc-200"
-                      />
-                    </div>
-                  </div>
-                  <span className="text-[10px] text-zinc-500 block">
-                    * Ideal duration under standard conditions. Suboptimal VPD, cold roots, or low PPFD will proportionally slow down progress in the physics loop.
-                  </span>
-                </div>
-              )}
-            </div>
-
-            {/* Sowing into seed trays: without any here, point to where they come from */}
-            {destinationRacks.length === 0 && (() => {
-              const racksElsewhere = [
-                ...(selectedDestinationTentId !== 'room' ? room.items.filter(hasSeedTrays).map(r => ({ rack: r, where: 'room', label: `${room.name} floor` })) : []),
-                ...room.tents.filter(t => t.id !== selectedDestinationTentId).flatMap(t => t.items.filter(hasSeedTrays).map(r => ({ rack: r, where: t.id, label: t.name })))
-              ];
-              return (
-                <div className="border border-zinc-800 rounded-xl bg-zinc-950/50 p-3 space-y-2 text-xs">
-                  <label className="text-[11px] font-semibold text-zinc-400 block">Plant Into</label>
-                  <p className="text-[11px] text-zinc-400">
-                    Its own container (pot, bed, bucket...). To sow many seeds at once, use seed trays on a wire shelf.
-                  </p>
-                  <div className="flex flex-wrap gap-1.5">
-                    {racksElsewhere.map(({ rack, where, label }) => (
-                      <button
-                        key={rack.id}
-                        type="button"
-                        onClick={() => { setSelectedDestinationTentId(where); setPlantRackId(rack.id); setPlantRackTier('all'); setPlantRackTray('all'); setPlantSowCount(null); }}
-                        className="px-2.5 py-1 rounded-lg bg-emerald-900/60 border border-emerald-700 text-emerald-200 hover:bg-emerald-800 text-[11px]"
-                      >
-                        Use {rack.name} in {label}
-                      </button>
-                    ))}
-                    <button
-                      type="button"
-                      onClick={() => { setActiveTab('equipment'); setEqType('storage_shelf'); setEqName('Wire Shelf'); setEqWatts(0); setShelf(getShelfHeightsIn(shelf).reduce((s, _, i) => setShelfTrays(s, i, 'cells_72'), shelf)); }}
-                      className="px-2.5 py-1 rounded-lg bg-zinc-800 border border-zinc-700 text-zinc-200 hover:bg-zinc-700 text-[11px]"
-                    >
-                      + Add a wire shelf with seed trays
-                    </button>
-                  </div>
-                </div>
-              );
-            })()}
-            {destinationRacks.length > 0 && (
-              <div className="border border-zinc-800 rounded-xl bg-zinc-950/50 p-3 space-y-2 text-xs">
-                <label className="text-[11px] font-semibold text-zinc-400 block">Plant Into</label>
-                <select
-                  value={plantRackId}
-                  onChange={e => { setPlantRackId(e.target.value); setPlantRackTier('all'); setPlantRackTray('all'); setPlantSowCount(null); }}
-                  className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-2.5 py-1.5 text-xs text-zinc-200"
-                >
-                  <option value="">Its own container (pot, bed, bucket...)</option>
-                  {destinationRacks.map(r => (
-                    <option key={r.id} value={r.id}>
-                      {r.name}: {getFreeRackSlots(r, destinationItems).length} of {getRackCapacity(r)} cells free
-                    </option>
-                  ))}
-                </select>
-                {sowRack && (
-                  <>
-                    <div className="grid grid-cols-3 gap-2">
-                      <div>
-                        <label className="text-[11px] font-semibold text-zinc-400 block mb-1">Shelf</label>
-                        <select
-                          value={String(sowTier ?? 'all')}
-                          onChange={e => { setPlantRackTier(e.target.value === 'all' ? 'all' : Number(e.target.value)); setPlantRackTray('all'); }}
-                          className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-2 py-1.5 text-xs text-zinc-200"
-                        >
-                          <option value="all">Every shelf</option>
-                          {sowTiers.map((t, i) => (
-                            <option key={i} value={i}>Shelf {i + 1} ({describeTierLevel(i, sowTiers.length)}): {TRAY_INSERTS[t.insert].label}</option>
-                          ))}
-                        </select>
-                      </div>
-                      <div>
-                        <label className="text-[11px] font-semibold text-zinc-400 block mb-1">Tray</label>
-                        <select
-                          value={String(sowTray ?? 'all')}
-                          disabled={sowTier === undefined || sowTiers[sowTier].trays < 2}
-                          onChange={e => setPlantRackTray(e.target.value === 'all' ? 'all' : Number(e.target.value))}
-                          className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-2 py-1.5 text-xs text-zinc-200 disabled:opacity-50"
-                        >
-                          <option value="all">Every tray</option>
-                          {sowTier !== undefined && Array.from({ length: sowTiers[sowTier].trays }, (_, i) => (
-                            <option key={i} value={i}>Tray {i + 1}</option>
-                          ))}
-                        </select>
-                      </div>
-                      <div>
-                        <label className="text-[11px] font-semibold text-zinc-400 block mb-1">How Many</label>
-                        <input
-                          type="number"
-                          min="1"
-                          max={freeSowSlots.length}
-                          value={sowSlots.length}
-                          onChange={e => setPlantSowCount(Math.max(1, parseInt(e.target.value) || 1))}
-                          className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-2 py-1.5 text-xs text-zinc-200"
-                        />
-                      </div>
-                    </div>
-                    {RESERVOIR_FED_SYSTEMS.includes(systemType) && !alreadyFed(sowRack.id) && (
-                      <div className="flex items-center justify-between gap-2 text-[10px] text-amber-300 bg-amber-950/40 border border-amber-800/60 rounded-lg px-2 py-1.5">
-                        <span>No nutrient reservoir feeds this shelf yet, so its trays won't flood.</span>
-                        <button
-                          type="button"
-                          onClick={() => { const preset = NUTRIENT_RESERVOIR_PRESETS[1]; setActiveTab('equipment'); setEqType('nutrient_reservoir'); setEqName(preset.name); setEqWatts(preset.pumpWatts); setResLiters(preset.liters); setResFeedIds(null); }}
-                          className="shrink-0 px-2 py-0.5 rounded bg-amber-800/70 hover:bg-amber-700 text-amber-50"
-                        >
-                          + Add Reservoir
-                        </button>
-                      </div>
-                    )}
-                    <div className="flex items-center justify-between text-[10px] text-zinc-400">
-                      <span>
-                        {freeSowSlots.length === 0
-                          ? 'No free cells there.'
-                          : `Fills ${sowSlots.length} of ${freeSowSlots.length} free cells in order. Each seed gets its own genetics and plant record.`}
-                      </span>
-                      {plantSowCount !== null && freeSowSlots.length > 0 && (
-                        <button type="button" onClick={() => setPlantSowCount(null)} className="text-emerald-400 hover:text-emerald-300 shrink-0 ml-2">
-                          Fill all ({freeSowSlots.length})
-                        </button>
-                      )}
-                    </div>
-                  </>
-                )}
-              </div>
-            )}
-
-            {/* Cultivation System & Soil Dynamics Customizer */}
-            <div className="border border-zinc-800 rounded-xl bg-zinc-950/50 overflow-hidden">
-              <button
-                type="button"
-                onClick={() => setShowSoilCustomizer(!showSoilCustomizer)}
-                className="w-full px-3 py-2 flex items-center justify-between text-xs text-zinc-300 hover:bg-zinc-900/50 transition-colors"
-              >
-                <span className="font-semibold flex items-center gap-1.5">
-                  <Layers className="w-3.5 h-3.5 text-emerald-400" />
-                  Cultivation System, Container &amp; Soil Dynamics
-                </span>
-                <span className="text-[11px] text-emerald-400 font-mono">
-                  {showSoilCustomizer ? '▲ Collapse' : '▼ Customize Soil / Hydro'}
-                </span>
-              </button>
-
-              {showSoilCustomizer && (
-                <div className="p-3 pt-1 border-t border-zinc-800/80 space-y-3 text-xs">
-                  {/* System Type */}
-                  <div>
-                    <label className="text-[11px] font-semibold text-zinc-400 block mb-1">Cultivation System</label>
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
-                      {[
-                        { id: 'soil_container', label: 'Soil Container', desc: 'Fabric / Plastic Pot' },
-                        { id: 'raised_bed', label: 'Cedar Raised Bed', desc: 'Outdoor / Living Soil' },
-                        { id: 'in_ground', label: 'In-Ground Soil', desc: 'Direct Garden Earth' },
-                        { id: 'dwc', label: 'DWC Hydroponics', desc: 'Aerated Res Bucket' },
-                        { id: 'ebb_and_flow', label: 'Ebb & Flow', desc: 'Flood & Drain Table' },
-                        { id: 'drip_hydro', label: 'Drip Hydro', desc: 'Automated Drippers' },
-                        { id: 'aeroponics', label: 'Aeroponics', desc: 'Misted Root Chamber' },
-                        { id: 'wick_system', label: 'Wick System', desc: 'Passive Sub-Irrigated' },
-                      ].map(sys => (
-                        <button
-                          key={sys.id}
-                          type="button"
-                          onClick={() => {
-                            const system = sys.id as CultivationSystemType;
-                            setSystemType(system);
-                            // Keep the vessel and substrate only if they work with the new system
-                            const containers = getCompatibleContainers(system);
-                            const media = getCompatibleMedia(system);
-                            if (!containers.includes(containerType)) setContainerType(containers[0]);
-                            if (!media.includes(growingMedium)) setGrowingMedium(media[0]);
-                            if (sys.id === 'dwc') {
-                              setContainerType('dwc_reservoir_bucket');
-                              setGrowingMedium('hydroton_clay_pebbles');
-                              setNutrientProgram('salt_mineral_ab');
-                              setContainerVolume(5);
-                            } else if (sys.id === 'raised_bed') {
-                              setContainerType('raised_bed_cedar');
-                              setGrowingMedium('living_organic_soil');
-                              setNutrientProgram('organic_living_soil');
-                              setContainerVolume(50);
-                            } else if (sys.id === 'in_ground') {
-                              setContainerType('in_ground_earth');
-                              setGrowingMedium('native_garden_loam');
-                              setNutrientProgram('organic_living_soil');
-                              setContainerVolume(100);
-                            }
-                          }}
-                          className={`p-1.5 rounded-lg border text-left transition-all ${
-                            systemType === sys.id
-                              ? 'bg-emerald-950 border-emerald-500 text-emerald-200'
-                              : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:border-zinc-700'
-                          }`}
-                        >
-                          <div className="font-semibold text-[11px] truncate">{sys.label}</div>
-                          <div className="text-[9px] text-zinc-500 truncate">{sys.desc}</div>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* Container & Volume */}
-                  {sowRack ? (
-                    <div className="p-2 bg-zinc-900/60 rounded-lg border border-zinc-800 text-[10px] text-zinc-400">
-                      Container comes from the seed trays: each plant goes in a cell or pot of the shelf's tray insert.
-                    </div>
-                  ) : (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="text-[11px] font-semibold text-zinc-400 block mb-1">Container Vessel</label>
-                      <select
-                        value={containerType}
-                        onChange={e => setContainerType(e.target.value as ContainerType)}
-                        className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-2.5 py-1.5 text-xs text-zinc-200"
-                      >
-                        {([
-                          ['fabric_pot', 'Fabric Pot (High Aeration)'],
-                          ['plastic_nursery_pot', 'Plastic Nursery Pot'],
-                          ['terracotta_pot', 'Clay Terracotta Pot (Breathable)'],
-                          ['raised_bed_cedar', 'Cedar Raised Garden Bed'],
-                          ['in_ground_earth', 'In-Ground Garden Trench'],
-                          ['dwc_reservoir_bucket', '5-Gal DWC Aerated Reservoir'],
-                          ['flood_drain_tray', 'Hydroponic Flood Tray'],
-                          ['aeroponic_chamber', 'Aeroponic Mist Chamber'],
-                        ] as [ContainerType, string][])
-                          .filter(([v]) => getCompatibleContainers(systemType).includes(v))
-                          .map(([v, label]) => <option key={v} value={v} disabled={!potFits(v, containerVolume)}>{label}</option>)}
-                      </select>
-                    </div>
-
-                    <div>
-                      <label className="text-[11px] font-semibold text-zinc-400 block mb-1">
-                        Volume Capacity ({containerVolume} Gallons)
-                      </label>
-                      <div className="flex items-center gap-2">
-                        <input
-                          type="range"
-                          min="1"
-                          max="100"
-                          step="1"
-                          value={containerVolume}
-                          onChange={e => setContainerVolume(Number(e.target.value))}
-                          className="flex-1 accent-emerald-500"
-                        />
-                        <span className="font-mono text-xs font-bold text-emerald-400 w-12 text-right">
-                          {containerVolume} gal
-                        </span>
-                      </div>
-                      <div className="flex gap-1.5 mt-1">
-                        {[3, 5, 10, 25, 50, 100].map(vol => (
-                          <button
-                            key={vol}
-                            type="button"
-                            disabled={!potFits(containerType, vol)}
-                            onClick={() => setContainerVolume(vol)}
-                            className={`px-1.5 py-0.5 rounded text-[10px] font-mono border disabled:opacity-35 disabled:cursor-not-allowed ${
-                              containerVolume === vol
-                                ? 'bg-emerald-950 border-emerald-500 text-emerald-300'
-                                : 'bg-zinc-900 border-zinc-800 text-zinc-500 hover:text-zinc-300'
-                            }`}
-                          >
-                            {vol}g
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-                  )}
-
-                  {/* Medium & Nutrient Program */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="text-[11px] font-semibold text-zinc-400 block mb-1">Substrate / Growing Medium</label>
-                      <select
-                        value={growingMedium}
-                        onChange={e => setGrowingMedium(e.target.value as GrowingMedium)}
-                        className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-2.5 py-1.5 text-xs text-zinc-200"
-                      >
-                        {([
-                          ['living_organic_soil', 'Living Organic Soil (High Microbes & Buffering)'],
-                          ['coco_perlite', '70/30 Coco Coir & Perlite (Fast Growth, Fast Drain)'],
-                          ['coco_coir', 'Coco Coir (Straight, Buffered)'],
-                          ['peat_potting_mix', 'Peat Moss / Pro-Mix Blend'],
-                          ['native_garden_loam', 'Native Garden Loam (Outdoor Garden Bed)'],
-                          ['hydroton_clay_pebbles', 'Expanded Clay Hydroton Pebbles (DWC/Hydro)'],
-                          ['rockwool_cubes', 'Rockwool Horticultural Matrix'],
-                          ['rockwool_cubes_1in', 'Rockwool Cubes (1 inch Starter Plugs)'],
-                          ['aeroponic_mist', 'Aeroponic Oxygenated Mist'],
-                        ] as [GrowingMedium, string][])
-                          .filter(([v]) => getCompatibleMedia(systemType).includes(v))
-                          .map(([v, label]) => <option key={v} value={v}>{label}</option>)}
-                      </select>
-                    </div>
-
-                    <div>
-                      <label className="text-[11px] font-semibold text-zinc-400 block mb-1">Nutrient &amp; Biology Program</label>
-                      <select
-                        value={nutrientProgram}
-                        onChange={e => setNutrientProgram(e.target.value as NutrientProgram)}
-                        className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-2.5 py-1.5 text-xs text-zinc-200"
-                      >
-                        <option value="organic_living_soil">Organic Living Soil (Mycorrhizae &amp; Bio-Buffering)</option>
-                        <option value="salt_mineral_ab">Mineral Salts A+B (Chelated Hydroponic Formulation)</option>
-                        <option value="bloom_booster_pk">Phosphorus-Potassium PK Bloom Booster</option>
-                        <option value="compost_tea_inoculant">Active Aerated Compost Tea (AACT)</option>
-                        <option value="water_only_flush">Plain Dechlorinated RO Water</option>
-                      </select>
-                    </div>
-                  </div>
-
-                  <div className="p-2 bg-zinc-900/60 rounded-lg border border-zinc-800 text-[10px] text-zinc-400 flex items-center justify-between">
-                    <span>
-                      {growingMedium.includes('soil') || growingMedium.includes('loam') 
-                        ? '🌱 Soil Buffer active: Ideal pH 6.2 - 6.8 · Higher microbial resistance & drought resilience.' 
-                        : '💧 Hydroponic dynamic: Ideal pH 5.6 - 6.2 · Direct root uptake, rapid growth, requires EC monitoring.'}
-                    </span>
-                    <span className="font-mono text-emerald-400 shrink-0 ml-2">
-                      {sowRack ? 'Vol: rack cell' : `Vol: ${containerVolume} gal`}
-                    </span>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            <div className="pt-3 flex justify-end gap-2">
-              <button
-                onClick={onClose}
-                className="px-4 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-xs font-medium text-zinc-300"
-              >
-                Cancel
-              </button>
-              {plantTooBig && <span className="self-center text-[11px] text-amber-300 mr-auto">{plantTooBig}</span>}
-              <button
-                onClick={handleCreatePlant}
-                disabled={(!!sowRack && sowSlots.length === 0) || !!plantTooBig}
-                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white shadow-md shadow-emerald-950/40 disabled:opacity-40 disabled:cursor-not-allowed"
-              >
-                {sowRack
-                  ? `Sow ${sowSlots.length} ${propagationType === 'seed' ? 'Seed' : 'Cutting'}${sowSlots.length === 1 ? '' : 's'} into ${sowRack.name}`
-                  : `Add ${propagationType === 'seed' ? 'Seed' : 'Cutting'} to ${selectedDestinationTentId === 'room' ? 'Room' : 'Tent'}`}
-              </button>
-            </div>
-          </div>
+          <PlantForm
+            key={targetPlanterId ?? ''}
+            room={room}
+            tentId={targetTentId}
+            planterId={targetPlanterId}
+            simTime={simTime}
+            onAdd={onAddItems}
+            onAddContainer={() => setActiveTab('planter')}
+            onClose={onClose}
+          />
         )}
 
         {/* 3. MUSHROOM FORM */}
@@ -2297,7 +1110,7 @@ export const AddItemModal: React.FC<AddItemModalProps> = ({
                     );
                   })}
                 </div>
-                <ShelfConfigFields shelf={shelf} onChange={setShelf} trays="unit" />
+                <ShelfConfigFields shelf={shelf} onChange={setShelf} />
               </div>
             )}
 
@@ -2380,7 +1193,7 @@ export const AddItemModal: React.FC<AddItemModalProps> = ({
                   <span className="text-[11px] text-zinc-400 block">Nothing here to put it under yet — it will lie on the floor unattached.</span>
                 )}
                 <span className="text-[10px] text-zinc-500 block mt-1">
-                  Under a tent's floor tray it warms everything standing on it; under a rack tray it warms every cell in that tray; under a pot or monotub it warms that root zone or substrate; wrapped around a humidifier it heats the water. Comes with a thermostat controller set to {DEFAULT_MAT_THERMOSTAT_F}°F (adjust it in the inspector).
+                  Under a tent's floor tray it warms everything standing on it; under a seed tray it warms every cell in it; under a pot or monotub it warms that root zone or substrate; wrapped around a humidifier it heats the water. Comes with a thermostat controller set to {DEFAULT_MAT_THERMOSTAT_F}°F (adjust it in the inspector).
                 </span>
               </div>
             )}

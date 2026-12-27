@@ -1,11 +1,11 @@
 import { CultivationSystemType, Dimensions, EquipmentItem, Item, PlantItem, ReservoirFeedTarget } from '../types/sim';
-import { getRackTiers, hasSeedTrays } from './growRacks';
+import { getSownPlants, hasCells, isSeedTray } from './planters';
 import { TAP_WATER_TEMP_F } from './equipmentLinks';
 import type { SimulationEvent } from './physics';
 
 /**
- * Nutrient reservoirs: a tank of nutrient solution with a pump whose lines run to plants or grow
- * rack shelves anywhere in its room, tents included (`feedTargets`). In flood mode the pump runs on
+ * Nutrient reservoirs: a tank of nutrient solution with a pump whose lines run to plants, seed
+ * trays and beds anywhere in its room, tents included (`feedTargets`). In flood mode the pump runs on
  * a timer (ebb & flow tables / trays, drip lines); in continuous mode it circulates nonstop
  * (recirculating DWC, aeroponics). Every time water reaches a fed plant its root zone is soaked back
  * up and takes on the solution's strength, pH, temperature and oxygen; the tank loses that water, its
@@ -107,7 +107,7 @@ export function getFedPlants(eq: EquipmentItem, items: Item[]): PlantItem[] {
   const targets = eq.feedTargets ?? [];
   if (targets.length === 0) return [];
   return items.filter((i): i is PlantItem => i.category === 'plant' && !i.isHarvested && targets.some(t =>
-    t.id === i.id || (!!i.rackSlot && t.id === i.rackSlot.rackId && (t.tier === undefined || t.tier === i.rackSlot.tier))
+    t.id === i.id || t.id === i.rackSlot?.rackId
   ));
 }
 
@@ -116,14 +116,9 @@ export function getFeedingReservoir(plant: PlantItem, items: Item[]): EquipmentI
   return items.find((i): i is EquipmentItem => isNutrientReservoir(i) && getFedPlants(i, [plant]).length > 0);
 }
 
-/** Drops lines to things that are gone (or shelves a rack no longer has). */
+/** Drops lines to things that are gone. */
 export function pruneFeedTargets(eq: EquipmentItem, items: Item[]): ReservoirFeedTarget[] {
-  return (eq.feedTargets ?? []).filter(t => {
-    const target = items.find(i => i.id === t.id);
-    if (!target) return false;
-    if (t.tier === undefined) return true;
-    return hasSeedTrays(target) && t.tier < getRackTiers(target).length;
-  });
+  return (eq.feedTargets ?? []).filter(t => items.some(i => i.id === t.id));
 }
 
 /** Oxygen saturation (%) solution holds at a temperature: full up to ~68°F, falling as it warms. */
@@ -131,15 +126,15 @@ function oxygenSaturationPct(waterTempF: number): number {
   return Math.max(50, Math.min(100, 100 - Math.max(0, waterTempF - 68) * 2.5));
 }
 
-/** Short description of what a reservoir feeds, e.g. "2 shelves, 1 plant (73 plants)". */
+/** Short description of what a reservoir feeds, e.g. "2 trays / beds, 1 pot (73 plants fed)". */
 export function describeFeedTargets(eq: EquipmentItem, items: Item[]): string {
   const targets = eq.feedTargets ?? [];
   if (targets.length === 0) return 'Nothing connected';
-  const racks = targets.filter(t => items.some(i => i.id === t.id && hasSeedTrays(i)));
-  const plants = targets.length - racks.length;
+  const beds = targets.filter(t => items.some(i => i.id === t.id && hasCells(i))).length;
+  const pots = targets.length - beds;
   const parts = [
-    ...(racks.length > 0 ? [`${racks.length} rack line${racks.length === 1 ? '' : 's'}`] : []),
-    ...(plants > 0 ? [`${plants} plant${plants === 1 ? '' : 's'}`] : [])
+    ...(beds > 0 ? [`${beds} tray${beds === 1 ? '' : 's'} / bed${beds === 1 ? '' : 's'}`] : []),
+    ...(pots > 0 ? [`${pots} pot${pots === 1 ? '' : 's'}`] : [])
   ];
   const fed = getFedPlants(eq, items).length;
   return `${parts.join(', ')} (${fed} plant${fed === 1 ? '' : 's'} fed)`;
@@ -255,7 +250,7 @@ export interface ReservoirContainer {
 
 /**
  * Runs every reservoir in a room for one tick, across its floor and all its tents: floods /
- * circulates to the plants and rack shelves it feeds (wherever they stand), drains the water they
+ * circulates to the plants it feeds (wherever they stand), drains the water they
  * took, and moves the solution's EC, pH, temperature and oxygen. Returns the containers with
  * reservoirs and fed plants updated; everything else is passed through untouched.
  */
@@ -266,25 +261,24 @@ export function stepRoomNutrientReservoirs(
 ): Item[][] {
   const all = containers.flatMap(c => c.items);
   const hasRes = all.some(isNutrientReservoir);
-  const hasEbbRack = all.some(i => hasSeedTrays(i) && (i as EquipmentItem).rackType === 'ebb_and_flow');
-  if (!hasRes && !hasEbbRack) return containers.map(c => c.items);
+  const hasFloodTray = all.some(i => isSeedTray(i) && i.rackType === 'ebb_and_flow');
+  if (!hasRes && !hasFloodTray) return containers.map(c => c.items);
   const { simTime, elapsedMinutes } = params;
   const hours = Math.max(1e-6, elapsedMinutes / 60);
   const days = elapsedMinutes / 1440;
   const updated = new Map<string, Item>();
 
-  // Step dedicated Ebb & Flow multi-tier racks with integrated flood cycles
+  // Trays from older saves that flood by themselves
   for (const container of containers) {
-    for (const rack of container.items.filter(i => hasSeedTrays(i) && (i as EquipmentItem).rackType === 'ebb_and_flow')) {
-      const eq = rack as EquipmentItem;
+    for (const eq of container.items.filter(isSeedTray).filter(t => t.rackType === 'ebb_and_flow')) {
       const floodsPerDay = eq.ebbFlowFloodsPerDay || 6;
       const floodIntervalMs = (24 / floodsPerDay) * 3600 * 1000;
       const cycleProgress = (simTime % floodIntervalMs);
       const floodDurationMs = (eq.ebbFlowFloodDurationMin || 15) * 60 * 1000;
-      const isFlooding = eq.powerOn !== false && (cycleProgress < floodDurationMs || eq.ebbFlowManualFloodActive);
+      const isFlooding = cycleProgress < floodDurationMs;
 
       if (isFlooding) {
-        const rackPlants = all.filter((i): i is PlantItem => i.category === 'plant' && i.rackSlot?.rackId === eq.id)
+        const rackPlants = getSownPlants(eq, all)
           .map(p => (updated.get(p.id) as PlantItem | undefined) ?? p);
 
         for (const plant of rackPlants) {
@@ -301,9 +295,6 @@ export function stepRoomNutrientReservoirs(
         }
       }
 
-      if (eq.ebbFlowManualFloodActive) {
-        updated.set(eq.id, { ...eq, ebbFlowManualFloodActive: false });
-      }
     }
   }
 

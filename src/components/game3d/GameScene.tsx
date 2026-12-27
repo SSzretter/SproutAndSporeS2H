@@ -25,9 +25,9 @@ import { getCropIssues, issueBadgeText } from '../../utils/cropIssues';
 import { createRoomPlantLight } from '../../utils/plantLight';
 import { HoseModel, ExhaustDuctModel, FeedLinesModel } from './HoseModel';
 import { getEquipmentActivity, EquipmentActivity } from '../../utils/equipmentStatus';
-import { getDuctTargetTent, getHeatMatTarget, getRackTrayMatRiseF, hasRackFloorHeatMat } from '../../utils/equipmentLinks';
+import { getDuctTargetTent, getHeatMatTarget } from '../../utils/equipmentLinks';
 import { isLightScheduledOn } from '../../utils/roomThermal';
-import { calculateTrayMicroclimate, getRackTiers, getTierShelfHeightFt, getTrayPlace, hasSeedTrays, isTrayWet, SEED_TRAY } from '../../utils/growRacks';
+import { getTrayMicroclimate, isSeedTray } from '../../utils/planters';
 
 export type { Doorway } from './EnvironmentModels';
 export type { PlayerState } from './CharacterModels';
@@ -350,20 +350,29 @@ function ItemNode({
     return inside(eye.x, eye.z) && eye.y <= H && !inside(position[0], position[2]);
   };
 
+  // You look through a wire shelf at what stands on the shelves below, so that gets the click
+  const passesThrough = (e: ThreeEvent<MouseEvent | PointerEvent>) => {
+    if (!isStorageShelf(item)) return false;
+    const own = (tent ? tent.items : room.items).filter(i => i.id !== item.id && i.position && Math.abs(i.position.x - item.position!.x) < item.dimensions.length / 2 && Math.abs(i.position.y - item.position!.y) < item.dimensions.width / 2);
+    return e.intersections.some(hit => {
+      for (let o: THREE.Object3D | null = hit.eventObject; o; o = o.parent) if (o.userData?.itemId) return own.some(i => i.id === o!.userData.itemId);
+      return false;
+    });
+  };
   const handlers = {
     onClick: (e: ThreeEvent<MouseEvent>) => {
-      if (e.delta > DRAG_CLICK_THRESHOLD_PX || behindHouseWall(e)) return;
+      if (e.delta > DRAG_CLICK_THRESHOLD_PX || behindHouseWall(e) || passesThrough(e)) return;
       e.stopPropagation();
       onClickItem(item, tent?.id, position, [e.point.x, e.point.y, e.point.z]);
     },
     // Right click (not a camera orbit drag) opens the properties panel
     onContextMenu: (e: ThreeEvent<MouseEvent>) => {
       e.nativeEvent.preventDefault();
-      if (e.delta > DRAG_CLICK_THRESHOLD_PX || behindHouseWall(e)) return;
+      if (e.delta > DRAG_CLICK_THRESHOLD_PX || behindHouseWall(e) || passesThrough(e)) return;
       e.stopPropagation();
       onRightClickItem(item, tent?.id);
     },
-    onPointerOver: (e: ThreeEvent<PointerEvent>) => { if (behindHouseWall(e)) return; e.stopPropagation(); onHover({ kind: 'item', item, tentId: tent?.id }); },
+    onPointerOver: (e: ThreeEvent<PointerEvent>) => { if (behindHouseWall(e) || passesThrough(e)) return; e.stopPropagation(); onHover({ kind: 'item', item, tentId: tent?.id }); },
     onPointerOut: () => onHover(null)
   };
 
@@ -375,8 +384,8 @@ function ItemNode({
     const matTarget = getHeatMatTarget(item, tent ? tent.items : room.items, tent);
     const matMount: HeatMatMount | undefined = !matTarget ? undefined
       : matTarget.kind === 'tent_floor' ? { kind: 'under_tray' }
-      : matTarget.kind === 'rack_tray' ? { kind: 'rack_tray', longAlongX: !getTrayPlace(matTarget.rack, matTarget.tier, matTarget.tray).sideBySide }
-      : matTarget.kind === 'item' && matTarget.wrapped ? { kind: 'wrap', radius: matTarget.item.dimensions.length / 2, height: matTarget.item.dimensions.height }
+      : isSeedTray(matTarget.item) ? { kind: 'seed_tray', longAlongX: matTarget.item.dimensions.length >= matTarget.item.dimensions.width }
+      : matTarget.wrapped ? { kind: 'wrap', radius: matTarget.item.dimensions.length / 2, height: matTarget.item.dimensions.height }
       : undefined;
     model = <EquipmentModel eq={item as EquipmentItem} hangFt={ceilingMounted ? hangFt : 0} matMount={matMount} simHour={hour} faceYaw={faceYaw} />;
   }
@@ -1007,7 +1016,7 @@ function buildWorldLabels(
   const roomItems = [...room.items, ...room.tents.flatMap(t => t.items)];
   const lightAt = createRoomPlantLight(room, simTime);
   const addBadges = (items: Item[], tent?: Tent) => {
-    // Plants in rack trays share one badge per rack (a sown rack holds hundreds of them)
+    // Plants in a tray or bed share its badge (a tray can hold hundreds of them)
     const rackTallies = new Map<string, { ready: number; issues: Map<string, number>; critical: boolean }>();
     for (const item of items) {
       if (item.category !== 'plant' && item.category !== 'mushroom') continue;
@@ -1045,7 +1054,7 @@ function buildWorldLabels(
       const top = y + rack.dimensions.height + 0.4;
       if (tally.ready > 0) labels.push({ id: `ready-${rackId}`, position: [x, top, z], text: `✂ ${tally.ready}`, variant: 'badge' });
       if (tally.issues.size > 0) {
-        // The most common problem, and how many plants on the rack have any problem
+        // The most common problem, and how many plants in it have any problem
         const [text] = [...tally.issues.entries()].sort((a, b) => b[1] - a[1])[0];
         const affected = [...tally.issues.values()].reduce((a, b) => a + b, 0);
         labels.push({
@@ -1063,34 +1072,22 @@ function buildWorldLabels(
   // Each humidity dome is its own microclimate: small readings just above the dome
   const addDomeLabels = (items: Item[], tent?: Tent) => {
     const climate = (tent ?? room).climate;
-    const floorHeatMatActive = hasRackFloorHeatMat(items);
-    for (const rack of items) {
-      if (!hasSeedTrays(rack)) continue;
-      const [rx, ry, rz] = itemWorldPosition(rack, room, tent);
-      getRackTiers(rack).forEach((tier, ti) => {
-        for (let tr = 0; tr < tier.trays; tr++) {
-          if (!tier.domes?.[tr]) continue;
-          const micro = calculateTrayMicroclimate({
-            rack, tierIndex: ti, trayIndex: tr, ambientClimate: climate, floorHeatMatActive,
-            trayMatRiseF: getRackTrayMatRiseF(rack.id, ti, tr, items),
-            overheadLightPpfd: tent ? climate.lightPPFD : lightAt(rack).ppfd, hasWetMedia: isTrayWet(rack, items, ti, tr), simTime
-          });
-          const domeTop = getTierShelfHeightFt(rack, ti) + SEED_TRAY.heightFt + (tier.domeHeightsIn?.[tr] || 7) / 12;
-          const place = getTrayPlace(rack, ti, tr);
-          const tempC = ((micro.tempF - 32) * 5) / 9;
-          labels.push({
-            id: `dome-${rack.id}-${ti}-${tr}`,
-            position: [rx + place.x, ry + domeTop + 0.05, rz + place.y],
-            text: '',
-            variant: 'dome',
-            stats: [
-              { icon: 'temp', value: tempUnit === 'F' ? `${micro.tempF.toFixed(1)}°F` : `${tempC.toFixed(1)}°C`, className: micro.isOverheating ? 'text-rose-300' : 'text-amber-300' },
-              { icon: 'rh', value: `${micro.rh}%`, className: 'text-cyan-300' },
-              { icon: 'vpd', value: `${micro.vpdKpa.toFixed(2)} kPa`, className: getVpdZone(micro.vpdKpa, 'plant').color },
-              { icon: 'co2', value: `${Math.round(climate.co2Ppm || 0)} ppm`, className: 'text-purple-300' }
-            ]
-          });
-        }
+    for (const tray of items) {
+      if (!isSeedTray(tray) || !tray.dome) continue;
+      const [x, y, z] = itemWorldPosition(tray, room, tent);
+      const micro = getTrayMicroclimate(tray, items, tent ? climate : { ...climate, lightPPFD: lightAt(tray).ppfd }, { simTime });
+      const tempC = ((micro.tempF - 32) * 5) / 9;
+      labels.push({
+        id: `dome-${tray.id}`,
+        position: [x, y + tray.dimensions.height + 0.05, z],
+        text: '',
+        variant: 'dome',
+        stats: [
+          { icon: 'temp', value: tempUnit === 'F' ? `${micro.tempF.toFixed(1)}°F` : `${tempC.toFixed(1)}°C`, className: micro.isOverheating ? 'text-rose-300' : 'text-amber-300' },
+          { icon: 'rh', value: `${micro.rh}%`, className: 'text-cyan-300' },
+          { icon: 'vpd', value: `${micro.vpdKpa.toFixed(2)} kPa`, className: getVpdZone(micro.vpdKpa, 'plant').color },
+          { icon: 'co2', value: `${Math.round(climate.co2Ppm || 0)} ppm`, className: 'text-purple-300' }
+        ]
       });
     }
   };

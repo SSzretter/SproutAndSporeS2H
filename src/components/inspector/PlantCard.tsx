@@ -1,8 +1,7 @@
 import React from 'react';
 import { PlantItem, EquipmentItem } from '../../types/sim';
 import { evaluatePlantStageSuitability, DEFAULT_STAGE_REQUIREMENTS, DEFAULT_STAGE_DURATIONS } from '../../utils/plantLifecycle';
-import { calculateTrayMicroclimate, isTrayWet } from '../../utils/growRacks';
-import { getRackTrayMatRiseF, hasRackFloorHeatMat } from '../../utils/equipmentLinks';
+import { getTrayMicroclimate, isSeedTray } from '../../utils/planters';
 import { getPhotoperiodHours } from '../../utils/cropIssues';
 import { createRoomPlantLight } from '../../utils/plantLight';
 import { PlantVigorCard } from './PlantVigorCard';
@@ -32,19 +31,9 @@ export const PlantCard: React.FC<ItemSectionProps> = (props) => {
         const photoperiodHours = roomLight ? roomLight.photoperiodHours : getPhotoperiodHours(hostItems);
 
         // Check if plant is in a seed tray slot with tray microclimate / humidity dome
-        const rack = plant.rackSlot ? hostItems.find(i => i.id === plant.rackSlot!.rackId) as EquipmentItem | undefined : undefined;
-        const trayMicro = rack && plant.rackSlot ? calculateTrayMicroclimate({
-          rack,
-          tierIndex: plant.rackSlot.tier,
-          trayIndex: plant.rackSlot.tray,
-          ambientClimate: enclosureClimate,
-          floorHeatMatActive: hasRackFloorHeatMat(hostItems),
-          trayMatRiseF: getRackTrayMatRiseF(rack.id, plant.rackSlot.tier, plant.rackSlot.tray, hostItems),
-          overheadLightPpfd: enclosureClimate.lightPPFD,
-          plantStage: plant.stage,
-          hasWetMedia: isTrayWet(rack, hostItems, plant.rackSlot.tier, plant.rackSlot.tray),
-          simTime: props.simTime
-        }) : undefined;
+        const planter = plant.rackSlot && hostItems.find(i => i.id === plant.rackSlot!.rackId);
+        const tray = planter && isSeedTray(planter) ? planter : undefined;
+        const trayMicro = tray && getTrayMicroclimate(tray, hostItems, enclosureClimate, { plantStage: plant.stage, simTime: props.simTime });
 
         const effectiveClimate = trayMicro ? {
           ...enclosureClimate,
@@ -156,7 +145,7 @@ export const PlantCard: React.FC<ItemSectionProps> = (props) => {
               suitability={suitability}
               req={req}
               trayMicro={trayMicro}
-              rack={rack}
+              tray={tray}
             />
 
             <PlantSoilCard {...props} plant={plant} />

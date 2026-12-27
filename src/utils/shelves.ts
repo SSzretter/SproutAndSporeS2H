@@ -1,11 +1,11 @@
-import { Dimensions, EquipmentItem, Item, RackTier, TrayInsertType } from '../types/sim';
+import { Dimensions, EquipmentItem, Item } from '../types/sim';
 
 /**
  * Wire shelf units, freestanding or inside a tent: a footprint, posts of any height (`dimensions.height`) and one or
  * more shelves at `shelfHeightsIn`. On casters the lowest shelf clears the wheels; without them it can sit right on
- * the floor. Any shelf can hold seed trays (`rackTiers`, one entry per shelf; see growRacks.ts).
+ * the floor.
  *
- * Other things on a shelf carry no link to it: they're on it when their base is at a shelf's height within its
+ * Things on a shelf (seed trays, pots, gear, tents) carry no link to it: they're on it when their base is at a shelf's height within its
  * footprint (shelfPlacement.ts).
  */
 
@@ -38,7 +38,7 @@ export const SHELF_PRESETS: ShelfPreset[] = [
 
 type ShelfShape = Pick<EquipmentItem, 'dimensions' | 'shelfHeightsIn' | 'shelfCasters'>;
 
-export function isStorageShelf(item: Item): item is EquipmentItem {
+export function isStorageShelf(item: Item): item is EquipmentItem & { type: 'storage_shelf' } {
   return item.category === 'equipment' && item.type === 'storage_shelf';
 }
 
@@ -101,30 +101,12 @@ export function mapLevel(level: number, before: ShelfShape, after: ShelfShape): 
   return level < to ? level : null;
 }
 
-/** Seed trays on a shelf: the turn that fits the most of them. */
+/** Seed trays on a surface: the turn that fits the most of them. */
 export function getTrayGrid(d: Pick<Dimensions, 'length' | 'width'>): { cols: number; rows: number; sideBySide: boolean } {
   const fit = (size: number, tray: number) => Math.floor((size + 0.02) / tray);
   const side = { cols: fit(d.length, TRAY_SHORT_FT), rows: fit(d.width, TRAY_LONG_FT), sideBySide: true };
   const end = { cols: fit(d.length, TRAY_LONG_FT), rows: fit(d.width, TRAY_SHORT_FT), sideBySide: false };
   return end.cols * end.rows > side.cols * side.rows ? end : side;
-}
-
-export function getTraysPerShelf(d: Pick<Dimensions, 'length' | 'width'>): number {
-  const { cols, rows } = getTrayGrid(d);
-  return cols * rows;
-}
-
-const NO_TRAYS: RackTier = { trays: 0, insert: 'cells_72' };
-
-/** The trays on each shelf, bottom to top; `trays` is 0 on a plain shelf. */
-export function getShelfTiers(shelf: EquipmentItem): RackTier[] {
-  return getShelfHeightsIn(shelf).map((_, i) => shelf.rackTiers?.[i] ?? NO_TRAYS);
-}
-
-/** Fills a shelf with seed trays, or clears it when `insert` is null. */
-export function setShelfTrays(shelf: EquipmentItem, level: number, insert: TrayInsertType | null): EquipmentItem {
-  const trays = getTraysPerShelf(shelf.dimensions);
-  return { ...shelf, rackTiers: getShelfTiers(shelf).map((t, i) => (i !== level ? t : insert ? { ...t, trays, insert } : NO_TRAYS)) };
 }
 
 export interface ShelfEdit {
@@ -136,7 +118,7 @@ export interface ShelfEdit {
   heightsIn?: number[];
 }
 
-/** Applies an edit to a shelf unit, respacing its shelves and keeping its seed trays where they still fit. */
+/** Applies an edit to a shelf unit, respacing its shelves. */
 export function editShelf(shelf: EquipmentItem, edit: ShelfEdit): EquipmentItem {
   const casters = edit.casters ?? shelf.shelfCasters ?? false;
   const postIn = edit.heightIn ?? getPostHeightIn(shelf);
@@ -157,15 +139,7 @@ export function editShelf(shelf: EquipmentItem, edit: ShelfEdit): EquipmentItem 
     width: edit.widthIn !== undefined ? edit.widthIn * IN : shelf.dimensions.width,
     height: edit.heightIn !== undefined ? postIn * IN : shelf.dimensions.height
   };
-  const out: EquipmentItem = { ...shelf, dimensions, shelfCasters: casters, shelfHeightsIn: next };
-  const resized = edit.lengthIn !== undefined || edit.widthIn !== undefined;
-  const perShelf = getTraysPerShelf(dimensions);
-  const tiers: RackTier[] = next.map(() => NO_TRAYS);
-  getShelfTiers(shelf).forEach((t, i) => {
-    const level = mapLevel(i, shelf, out);
-    if (level !== null && t.trays > 0) tiers[level] = resized ? { ...t, trays: perShelf } : t;
-  });
-  return { ...out, rackTiers: tiers };
+  return { ...shelf, dimensions, shelfCasters: casters, shelfHeightsIn: next };
 }
 
 /** Shape of a new unit from a preset. */
@@ -208,6 +182,7 @@ export function getSolidSpans(item: Item, z: number): Array<[number, number]> {
 /** Fields of the two kinds of shelving this replaced, as older saves hold them. */
 interface LegacyShelf {
   type: string;
+  rackTiers?: unknown[];
   shelfCount?: number;
   shelfPostSections?: 1 | 2;
   shelfMiddleIn?: number[];
@@ -219,14 +194,14 @@ interface LegacyShelf {
 /** Turns an older save's grow rack or wheeled rack into a wire shelf that stands and holds what it did. */
 export function migrateShelf<T extends Item>(item: T): T {
   if (item.category !== 'equipment') return item;
-  const { shelfCount, shelfPostSections, shelfMiddleIn, rackTierSpacingFt, rackBottomShelfFt, trayLayout: _layout, ...rest } = item as unknown as EquipmentItem & LegacyShelf;
-  const eq = rest as EquipmentItem;
+  const { shelfCount, shelfPostSections, shelfMiddleIn, rackTierSpacingFt, rackBottomShelfFt, trayLayout: _layout, ...rest } = item as unknown as Omit<EquipmentItem, 'type'> & LegacyShelf;
+  const eq = rest as unknown as EquipmentItem;
   const wasRack = (eq.type as string) === 'grow_rack';
   if (!wasRack && (eq.type !== 'storage_shelf' || eq.shelfHeightsIn)) return item;
   const name = /SafeRacks|AC Infinity|Rootrimmer|1020/i.test(eq.name) ? 'Wire Shelf' : eq.name;
 
   if (wasRack) {
-    const rackTiers = eq.rackTiers?.length ? eq.rackTiers : [{ trays: 1, insert: 'cells_72' as const }];
+    const rackTiers = rest.rackTiers?.length ? rest.rackTiers : [{ trays: 1, insert: 'cells_72' }]; // splitShelfTrays turns these into items
     const spacing = Math.max(0.5, rackTierSpacingFt || 1);
     const bottom = Math.max(0, rackBottomShelfFt ?? 4 * IN);
     const heightsIn = rackTiers.map((_, i) => Math.max(FLOOR_BOTTOM_IN, Math.round((bottom + i * spacing) * 120) / 10));
@@ -251,14 +226,4 @@ export function migrateShelf<T extends Item>(item: T): T {
     shelfHeightsIn: shelfMiddleIn?.length === count - 2 ? [even[0], ...shelfMiddleIn, top] : even,
     dimensions: { ...eq.dimensions, height: top * IN }
   } as unknown as T;
-}
-
-/** Keeps a unit's tray list in step with its shelves and footprint. */
-export function normalizeShelf(shelf: EquipmentItem): EquipmentItem {
-  const perShelf = getTraysPerShelf(shelf.dimensions);
-  return {
-    ...shelf,
-    shelfHeightsIn: getShelfHeightsIn(shelf),
-    rackTiers: getShelfTiers(shelf).map(t => (t.trays > perShelf ? { ...t, trays: perShelf } : t))
-  };
 }

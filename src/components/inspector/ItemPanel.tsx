@@ -15,7 +15,10 @@ import { NpcDossier } from '../NpcDossier';
 import { PlantCard } from './PlantCard';
 import { MushroomCard } from './MushroomCard';
 import { EquipmentCard } from './EquipmentCard';
-import { describeRackSlot, hasSeedTrays } from '../../utils/growRacks';
+import { getCellLabel, getSownPlants, hasCells, isPlanter, isRackedPlant, isRaisedBed } from '../../utils/planters';
+import { isStorageShelf } from '../../utils/shelves';
+import { getEmptyPot } from '../../utils/planting';
+import { TransplantSelect } from './TransplantSelect';
 import { CommitNumberInput } from '../CommitNumberInput';
 import { placeItemInFreeSpace, syncItemGeometry, describePositionRange } from '../../utils/spatial';
 import type { ItemSectionProps } from './types';
@@ -27,6 +30,9 @@ export const ItemPanel: React.FC<ItemSectionProps> = (props) => {
   const itemSizeDims = (currentItem.category === 'plant' || currentItem.category === 'mushroom') && currentItem.containerDimensions
     ? currentItem.containerDimensions
     : currentItem.dimensions;
+
+  const hostItems = currentTent ? currentTent.items : room.items;
+  const sizeIsFixed = isRackedPlant(currentItem) || isStorageShelf(currentItem) || (isPlanter(currentItem) && !(isRaisedBed(currentItem) && getSownPlants(currentItem, hostItems).length === 0));
 
   return (
     <div className="bg-zinc-900/90 border border-zinc-800 rounded-2xl p-5 shadow-sm space-y-6">
@@ -115,8 +121,8 @@ export const ItemPanel: React.FC<ItemSectionProps> = (props) => {
             </button>
           </div>
 
-          {/* Dimensions Editor: wire shelves have their own card */}
-          {currentItem.category === 'equipment' && currentItem.type === 'storage_shelf' ? null : (
+          {/* Dimensions Editor: not for wire shelves (own card), or where the kind of container sets the size */}
+          {sizeIsFixed ? null : (
             <div className="bg-zinc-950/70 border border-zinc-800/80 rounded-xl p-3.5 space-y-2">
               <div className="flex items-center justify-between text-xs">
                 <span className="font-semibold text-zinc-300 flex items-center gap-1.5">
@@ -337,34 +343,32 @@ export const ItemPanel: React.FC<ItemSectionProps> = (props) => {
                 const plant = currentItem as PlantItem;
                 const containerItems = currentTent ? currentTent.items : room.items;
                 const rack = containerItems.find(i => i.id === plant.rackSlot!.rackId);
-                if (!rack || !hasSeedTrays(rack)) return null;
+                if (!rack || !hasCells(rack)) return null;
                 return (
                   <div className="py-1 border-b border-zinc-850 space-y-1.5">
                     <div className="flex justify-between gap-2">
-                      <span className="text-zinc-400 shrink-0">Wire Shelf:</span>
+                      <span className="text-zinc-400 shrink-0">Growing in:</span>
                       <button
                         type="button"
                         onClick={() => props.onSelectItem(rack.id, selectedParentTentId)}
                         className="text-right text-emerald-400 hover:text-emerald-300"
                       >
-                        {describeRackSlot(rack, plant.rackSlot!)}
+                        {rack.name}, {getCellLabel(rack, plant.rackSlot!.cell)}
                       </button>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        // Pot up: lift it out of its cell into a 1-gal pot on the floor, in open space
-                        const { rackSlot: _cell, containerDimensions: _cellSize, position: _pos, ...rest } = plant;
-                        const potted: PlantItem = { ...rest, containerType: 'plastic_nursery_pot', containerVolumeGallons: 1 };
-                        onUpdateItem(placeItemInFreeSpace(syncItemGeometry(potted), room, currentTent), selectedParentTentId);
-                      }}
-                      className="w-full px-2 py-1 rounded-lg bg-emerald-800/70 hover:bg-emerald-700 text-emerald-100 text-[11px] font-semibold"
-                    >
-                      Pot Up into a 1-gal Pot
-                    </button>
+                    <TransplantSelect {...props} plant={plant} />
                   </div>
                 );
               })()}
+              {currentItem.category === 'plant' && getEmptyPot(currentItem) && (
+                <button
+                  type="button"
+                  onClick={() => onUpdateItem(getEmptyPot(currentItem as PlantItem)!, selectedParentTentId)}
+                  className="w-full mt-1 px-2 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-[11px]"
+                >
+                  Remove plant, keep the pot
+                </button>
+              )}
             </div>
           </div>
 
@@ -768,9 +772,9 @@ export const ItemPanel: React.FC<ItemSectionProps> = (props) => {
             </h3>
             <p className="text-sm text-zinc-400 mt-2">
               Are you sure you want to remove this {currentItem.category} from {parentName}?
-              {hasSeedTrays(currentItem) && (() => {
+              {hasCells(currentItem) && (() => {
                 const sown = (currentTent ? currentTent.items : room.items).filter(i => i.category === 'plant' && i.rackSlot?.rackId === currentItem.id).length;
-                return sown > 0 ? ` The ${sown} plant${sown === 1 ? '' : 's'} in its trays will be removed with it.` : null;
+                return sown > 0 ? ` The ${sown} plant${sown === 1 ? '' : 's'} in it will be removed too.` : null;
               })()}
             </p>
             <div className="mt-6 flex justify-end gap-3">

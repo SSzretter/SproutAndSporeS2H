@@ -2,7 +2,7 @@ import React from 'react';
 import { Home, Sun, Check, Trash2, Edit3, Plus, Sliders, ChevronRight, Sparkles, Building, DoorOpen, Columns3, ArrowUp, ArrowDown } from 'lucide-react';
 import { VpdBadge } from '../VpdBadge';
 import { RoomItemsSection } from './RoomItemsSection';
-import { isRackedPlant } from '../../utils/growRacks';
+import { isRackedPlant } from '../../utils/planters';
 import { getRoomFloorLevel, getFloorLevelLabel } from '../../utils/houseGenerator';
 import { resolveRoomDoorways, removeDoorFromRoom } from '../../utils/roomDoorways';
 import type { InspectorContext } from './types';

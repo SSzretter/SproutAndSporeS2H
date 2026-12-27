@@ -36,7 +36,7 @@ import {
   WallSide
 } from '../types/sim';
 import { ROLE_METADATA } from '../utils/npcWorker';
-import { getRackCapacity, getRackOccupancy, hasSeedTrays, isRackedPlant } from '../utils/growRacks';
+import { getCellCount, getSownPlants, hasCells, isRackedPlant } from '../utils/planters';
 import { getHouseShellMetrics, HOUSE_STYLE_LABELS, BIOME_LABELS, getRoomFloorLevel, getFloorLevelLabel } from '../utils/houseGenerator';
 import { addPlacedDoorToRoom, removeDoorFromRoom, resolveRoomDoorways, OUTSIDE_DOOR_ID } from '../utils/roomDoorways';
 
@@ -205,6 +205,9 @@ export const InteractiveFloorplan: React.FC<InteractiveFloorplanProps> = ({
       case 'heater': return <Flame className="w-3.5 h-3.5 text-amber-400" />;
       case 'exhaust_fan':
       case 'oscillating_fan': return <Wind className="w-3.5 h-3.5 text-teal-400" />;
+      case 'seed_tray':
+      case 'raised_bed':
+      case 'plant_pot': return <Sprout className="w-3.5 h-3.5 text-lime-400" />;
       case 'storage_shelf': return <Layers className="w-3.5 h-3.5 text-emerald-400" />;
       default: return <Zap className="w-3.5 h-3.5 text-emerald-400" />;
     }
@@ -574,13 +577,13 @@ export const InteractiveFloorplan: React.FC<InteractiveFloorplanProps> = ({
                                 ? 'bg-zinc-800 border-zinc-700 text-zinc-200'
                                 : 'bg-zinc-900 border-zinc-850 text-zinc-400'
                           }`}
-                          title={(hasSeedTrays(eq) as boolean)
-                            ? `${eq.name} (${getRackOccupancy(eq, tent.items).size}/${getRackCapacity(eq)} sown)`
+                          title={(hasCells(eq) as boolean)
+                            ? `${eq.name} (${getSownPlants(eq, tent.items).length}/${getCellCount(eq)} sown)`
                             : `${eq.name} (${eq.powerOn ? 'ON' : 'OFF'})`}
                         >
                           {getEquipmentIcon(eq.type)}
                           <span>{eq.name.split(' ')[0]}</span>
-                          {hasSeedTrays(eq) && <span className="font-mono text-emerald-400">{getRackOccupancy(eq, tent.items).size}/{getRackCapacity(eq)}</span>}
+                          {hasCells(eq) && <span className="font-mono text-emerald-400">{getSownPlants(eq, tent.items).length}/{getCellCount(eq)}</span>}
                         </button>
                       );
                     })}
@@ -628,8 +631,8 @@ export const InteractiveFloorplan: React.FC<InteractiveFloorplanProps> = ({
               } else if (item.category === 'equipment') {
                 const eq = item as EquipmentItem;
                 icon = getEquipmentIcon(eq.type);
-                subtitle = (hasSeedTrays(eq) as boolean)
-                  ? `${getRackOccupancy(eq, room.items).size}/${getRackCapacity(eq)} sown`
+                subtitle = eq.type === 'plant_pot' ? 'empty' : (hasCells(eq) as boolean)
+                  ? `${getSownPlants(eq, room.items).length}/${getCellCount(eq)} sown`
                   : eq.type === 'storage_shelf' ? describeShelfCount(eq)
                   : eq.powerOn ? `${eq.powerWatts}W` : 'Standby';
               }

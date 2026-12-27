@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo } from 'react';
 import * as THREE from 'three';
 import { EquipmentItem } from '../../types/sim';
-import { getRackTiers, getTierShelfHeightFt, getTrayPlace, hasSeedTrays, SEED_TRAY } from '../../utils/growRacks';
 import { getShelfSurfacesFt, SHELF_THICKNESS_FT } from '../../utils/shelves';
 
 const WHEEL_FT = 4 / 12;
@@ -26,83 +25,11 @@ function getWireTexture(): THREE.CanvasTexture {
 
 const chrome = <meshStandardMaterial color="#c4c7cc" metalness={0.45} roughness={0.35} />;
 
-const noRaycast = () => null;
-
-/** Black seed trays with their domes. Only the tray rims take pointer events, so the plants in the cells stay clickable. */
-function SeedTrays({ eq }: { eq: EquipmentItem }) {
-  const trayH = SEED_TRAY.heightFt;
-  const rim = 0.02;
-  return (
-    <>
-      {getRackTiers(eq).flatMap((tier, ti) => Array.from({ length: tier.trays }, (_, tr) => {
-        const { x, y, dx: tl, dy: tw } = getTrayPlace(eq, ti, tr);
-        const hasDome = !!tier.domes?.[tr];
-        const ventsOpen = !!tier.domeVentsOpen?.[tr];
-        const domeH = (tier.domeHeightsIn?.[tr] || 7) / 12;
-        return (
-          <group key={`${ti}-${tr}`} position={[x, getTierShelfHeightFt(eq, ti), y]}>
-          {/* Tray base */}
-            <mesh position={[0, 0.005, 0]} raycast={noRaycast}>
-              <boxGeometry args={[tl, 0.01, tw]} />
-              <meshStandardMaterial color="#18181b" roughness={0.8} />
-            </mesh>
-            {/* Tray Rims */}
-            {[-1, 1].map(side => (
-              <mesh key={`l${side}`} position={[0, trayH / 2, side * (tw / 2 - rim / 2)]}>
-                <boxGeometry args={[tl, trayH, rim]} />
-                <meshStandardMaterial color="#18181b" roughness={0.8} />
-              </mesh>
-            ))}
-            {[-1, 1].map(side => (
-              <mesh key={`w${side}`} position={[side * (tl / 2 - rim / 2), trayH / 2, 0]}>
-                <boxGeometry args={[rim, trayH, tw]} />
-                <meshStandardMaterial color="#18181b" roughness={0.8} />
-              </mesh>
-            ))}
-
-            {/* Optional Translucent Humidity Dome */}
-            {hasDome && (
-              <group position={[0, trayH, 0]} raycast={noRaycast}>
-                {/* Clear plastic dome body */}
-                <mesh position={[0, domeH / 2, 0]}>
-                  <boxGeometry args={[tl * 0.98, domeH, tw * 0.98]} />
-                  <meshStandardMaterial
-                    color="#e0f2fe"
-                    transparent
-                    opacity={0.32}
-                    roughness={0.15}
-                    metalness={0.1}
-                    side={THREE.DoubleSide}
-                  />
-                </mesh>
-                {/* Top rim accent */}
-                <mesh position={[0, domeH, 0]}>
-                  <boxGeometry args={[tl * 0.88, 0.015, tw * 0.88]} />
-                  <meshStandardMaterial color="#bae6fd" transparent opacity={0.5} roughness={0.2} />
-                </mesh>
-                {/* Top adjustable vent dials */}
-                {[-0.25, 0.25].map((vx, vi) => (
-                  <mesh key={vi} position={[vx * tl, domeH + 0.01, 0]} rotation={[0, ventsOpen ? Math.PI / 4 : 0, 0]}>
-                    <cylinderGeometry args={[0.035, 0.035, 0.015, 8]} />
-                    <meshStandardMaterial color={ventsOpen ? '#38bdf8' : '#71717a'} roughness={0.4} />
-                  </mesh>
-                ))}
-              </group>
-            )}
-          </group>
-        );
-      }))}
-    </>
-  );
-}
-
 /** Chrome wire shelving, on wheels or standing on its posts: per shelf a double-wire rim around a wire deck. */
 export function StorageShelfModel({ eq }: { eq: EquipmentItem }) {
   const { length: L, width: W, height: H } = eq.dimensions;
   const longX = L >= W;
   const postFrom = eq.shelfCasters ? POST_FROM_FT : 0;
-  // Decks over seed trays let clicks through to the plants below
-  const deckRaycast = hasSeedTrays(eq) ? { raycast: noRaycast } : {};
   const deckMap = useMemo(() => {
     const t = getWireTexture().clone();
     // Wires run across the short side
@@ -135,10 +62,9 @@ export function StorageShelfModel({ eq }: { eq: EquipmentItem }) {
           </>}
         </group>
       ))}
-      <SeedTrays eq={eq} />
       {getShelfSurfacesFt(eq).map((y, si) => (
         <group key={si} position={[0, y, 0]}>
-          <mesh {...deckRaycast} position={[0, -wire / 2, 0]} rotation={[-Math.PI / 2, 0, longX ? 0 : Math.PI / 2]}>
+          <mesh position={[0, -wire / 2, 0]} rotation={[-Math.PI / 2, 0, longX ? 0 : Math.PI / 2]}>
             <planeGeometry args={[Math.max(L, W) - 0.06, Math.min(L, W) - 0.06]} />
             <meshStandardMaterial color="#c4c7cc" alphaMap={deckMap} alphaTest={0.35} metalness={0.45} roughness={0.35} side={THREE.DoubleSide} />
           </mesh>

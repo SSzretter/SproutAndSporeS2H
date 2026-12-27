@@ -59,6 +59,9 @@ export function getItemElectricWatts(item: Item, hour: number): number {
     case 'hvac_register':
     case 'co2_bag':
     case 'storage_shelf':
+    case 'seed_tray':
+    case 'raised_bed':
+    case 'plant_pot':
       return 0;
     default:
       return (item.powerWatts || 0) * output;

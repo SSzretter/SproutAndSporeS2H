@@ -36,6 +36,7 @@ This repo is shared between Claude Code (desktop) and Google AI Studio (via GitH
   - `roomThermal.ts`: room heat balance.
   - `plantLifecycle.ts`: stages and sizes.
   - `spatial.ts`: positions and geometry.
+  - `planters.ts`, `planting.ts`: seed trays, beds and pots, and planting in them.
   - `equipmentLinks.ts`: hoses, heat mats, water, exhaust ducting.
   - `equipmentStatus.ts`: running/idle indicators.
   - `cropIssues.ts`: crop problem badges.
@@ -44,5 +45,6 @@ This repo is shared between Claude Code (desktop) and Google AI Studio (via GitH
 
 ## Notes
 - `ItemInspector.tsx` is a thin shell; its room/tent/item panels and per-equipment cards live in `src/components/inspector/`. Edit the card you need there.
-- Some files are still very large: `AddItemModal.tsx` (~2.1k lines), `physics.ts` (~1.7k), `GameWorld.tsx` (~1.5k). Grep for the relevant handler and read slices instead of whole files.
+- Plants are only ever added to a container (`components/add/PlantForm.tsx`), which is an item of its own (`PlanterForm.tsx`), never straight to a room, shelf or tent.
+- Some files are still very large: `AddItemModal.tsx` (~1.4k lines), `physics.ts` (~1.7k), `GameWorld.tsx` (~1.5k). Grep for the relevant handler and read slices instead of whole files.
 - Temperature math is Fahrenheit-first (`tempF`), with `tempC` derived. `state.tempUnit` only affects display.

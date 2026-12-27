@@ -8,7 +8,7 @@ import { getTentEnvelope, TENT_FABRIC_OPTIONS } from '../../utils/tentEnvelope';
 import { TentExhaustFanCard } from './TentExhaustFanCard';
 import { TentItemsSection } from './TentItemsSection';
 import { CommitNumberInput } from '../CommitNumberInput';
-import { isRackedPlant } from '../../utils/growRacks';
+import { isRackedPlant } from '../../utils/planters';
 import type { TentSectionProps } from './types';
 
 export const TentPanel: React.FC<TentSectionProps> = (props) => {

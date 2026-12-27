@@ -1,6 +1,6 @@
 import { Dimensions, EquipmentItem, Item, Position3D, Room, Tent } from '../types/sim';
-import { isRackedPlant } from './growRacks';
-import { fitsInside, getShelfCount, getShelfLabel, getShelfSurfacesFt, getShelfTiers, isStorageShelf, mapLevel, SHELF_THICKNESS_FT } from './shelves';
+import { getSeedTrayDimensions, isPlanter, isRackedPlant, isSeedTray } from './planters';
+import { fitsInside, getShelfLabel, getShelfSurfacesFt, getTrayGrid, isStorageShelf, mapLevel, SHELF_THICKNESS_FT } from './shelves';
 import {
   getItemPlacementIssue, getTentCorner, getTentPlacementIssue, PendingPlacement, placeItemInFreeSpace, snapItemPlacement, snapTentPlacement
 } from './spatial';
@@ -67,7 +67,7 @@ function levelOf(t: Thing, centre: Position3D, shelf: EquipmentItem): number {
   return surfaces.findIndex((s, i) => Math.abs(centre.z - s) < REST_EPS || Math.abs(centre.z - baseHeight(t, surfaces, i)) < REST_EPS);
 }
 
-export interface ShelfContent { id: string; name: string; kind: 'tent' | 'item'; level: number; heightFt: number; hangs: boolean }
+export interface ShelfContent { id: string; name: string; kind: 'tent' | 'item'; level: number; heightFt: number }
 
 function thingsIn(room: Room, tent?: Tent): Thing[] {
   const items: Thing[] = (tent ? tent.items : room.items).map(item => ({ kind: 'item', item }));
@@ -81,7 +81,7 @@ export function getShelfContents(shelf: EquipmentItem, room: Room, tent?: Tent):
     .flatMap(t => {
       const c = thingCentre(t, room);
       const level = c ? levelOf(t, c, shelf) : -1;
-      return level < 0 ? [] : [{ id: thingId(t), name: thingName(t), kind: t.kind, level, heightFt: thingDims(t).height, hangs: isLight(t) }];
+      return level < 0 ? [] : [{ id: thingId(t), name: thingName(t), kind: t.kind, level, heightFt: thingDims(t).height }];
     })
     .sort((a, b) => a.level - b.level);
 }
@@ -118,9 +118,7 @@ function spotOnShelf(t: Thing, shelf: EquipmentItem, level: number, x: number, y
   const { length: L, width: W } = shelf.dimensions;
   const clear = clearanceFt(surfaces, level, (tent ?? room).dimensions.height);
   let issue: string | null = null;
-  if (getShelfTiers(shelf)[level].trays > 0 && !(isLight(t) && level < surfaces.length - 1)) {
-    issue = 'Seed trays fill this shelf';
-  } else if (d.length > L + FIT_EPS || d.width > W + FIT_EPS) {
+  if (d.length > L + FIT_EPS || d.width > W + FIT_EPS) {
     issue = t.kind === 'tent' && d.width <= L + FIT_EPS && d.length <= W + FIT_EPS ? 'Turn the tent to fit this shelf' : 'Too big for this shelf';
   } else if (d.height > clear + 0.02) {
     issue = `Too tall: ${Math.round(clear * 12)}″ clear above this shelf`;
@@ -204,8 +202,21 @@ export function stepShelfLevel(t: Thing, dir: 1 | -1, room: Room, tent?: Tent): 
   return { pos: null };
 }
 
-/** A free spot on a level nearest its middle, or why there is none. */
+/** Centres of the places a row and column grid of same-sized things has on a surface, from its back-left corner. */
+function packedSpots(d: Dimensions, surface: Dimensions, cx: number, cy: number): Array<[number, number]> {
+  const cols = Math.floor((surface.length + FIT_EPS) / d.length);
+  const rows = Math.floor((surface.width + FIT_EPS) / d.width);
+  return Array.from({ length: cols * rows }, (_, i) => [cx + ((i % cols) + 0.5 - cols / 2) * d.length, cy + (Math.floor(i / cols) + 0.5 - rows / 2) * d.width]);
+}
+
+/** A free spot on a level: packed side by side for planters, else nearest the middle. Or why there is none. */
 export function findShelfSpot(t: Thing, shelf: EquipmentItem, level: number, room: Room, tent?: Tent): { pos: Position3D | null; issue: string | null } {
+  if (t.kind === 'item' && isPlanter(t.item)) {
+    for (const [x, y] of packedSpots(t.item.dimensions, shelf.dimensions, shelf.position!.x, shelf.position!.y)) {
+      const spot = spotOnShelf(t, shelf, level, x, y, room, tent, 0);
+      if (!spot.issue) return spot;
+    }
+  }
   const { x: cx, y: cy } = shelf.position!;
   const offsets = (size: number) => {
     const out = [0];
@@ -226,6 +237,41 @@ export function findShelfSpot(t: Thing, shelf: EquipmentItem, level: number, roo
   return best ? { pos: best.pos, issue: null } : { pos: null, issue: issue ?? 'No free space' };
 }
 
+/**
+ * Finds room for `count` copies of a new planter, on a shelf level or (without one) the floor, a tent's floor-level
+ * shelf included. Returns the ones that fit, placed; trays are turned the way most of them fit.
+ */
+export function placePlanters(item: EquipmentItem, count: number, room: Room, tent?: Tent, on?: { shelfId: string; level: number } | null): EquipmentItem[] {
+  const shelf = on ? shelvesIn(room, tent).find(s => s.id === on.shelfId)
+    : tent ? shelvesIn(room, tent).find(s => getShelfSurfacesFt(s)[0] <= 0.13) : undefined;
+  const level = on?.level ?? 0;
+  const surface = (shelf ?? tent)?.dimensions;
+  const base = isSeedTray(item) && surface ? { ...item, dimensions: getSeedTrayDimensions(item, !getTrayGrid(surface).sideBySide) } : item;
+  const placed: EquipmentItem[] = [];
+  const withPlaced = () => tent ? { room, tent: { ...tent, items: [...tent.items, ...placed] } } : { room: { ...room, items: [...room.items, ...placed] }, tent: undefined };
+  for (let n = 0; n < count; n++) {
+    const now = withPlaced();
+    const next: EquipmentItem = { ...base, id: count > 1 ? `${item.id}-${n + 1}` : item.id };
+    let position: Position3D | null = null;
+    if (shelf) {
+      position = findShelfSpot({ kind: 'item', item: next }, shelf, level, now.room, now.tent).pos;
+    } else if (tent) {
+      const { length, width } = tent.dimensions;
+      const free = packedSpots(next.dimensions, tent.dimensions, length / 2, width / 2)
+        .map(([x, y]) => ({ x: round2(x), y: round2(y), z: 0 }))
+        .find(pos => !getItemPlacementIssue(next, pos, now.room, now.tent));
+      position = free ?? null;
+    }
+    if (!position && !on) {
+      const spot = placeItemInFreeSpace({ ...next, position: next.position && { ...next.position, z: 0 } }, now.room, now.tent).position!;
+      if (!getItemPlacementIssue(next, spot, now.room, now.tent)) position = spot;
+    }
+    if (!position) break;
+    placed.push({ ...next, position });
+  }
+  return placed;
+}
+
 export function getShelfChoices(t: Thing, room: Room, tent?: Tent): Array<{ shelf: EquipmentItem; level: number; label: string }> {
   if (!canGoOnShelf(t)) return [];
   return shelvesIn(room, tent).flatMap(shelf => {
@@ -239,9 +285,6 @@ export function describeLevel(level: number, count: number): string {
   return label[0].toLowerCase() + label.slice(1);
 }
 
-const plantsIn = (shelf: EquipmentItem, room: Room, tent?: Tent) =>
-  (tent ? tent.items : room.items).filter(i => i.category === 'plant' && i.rackSlot?.rackId === shelf.id).map(i => (i.category === 'plant' ? i.rackSlot! : null)!);
-
 const grew = (a: Dimensions, b: Dimensions) => b.length > a.length + 0.01 || b.width > a.width + 0.01 || b.height > a.height + 0.01;
 
 /** Why a shelf unit can't change like this with where it is and what's on it, or null when it can. */
@@ -249,19 +292,12 @@ export function getShelfChangeIssue(before: EquipmentItem, after: EquipmentItem,
   const container = (tent ?? room).dimensions;
   if (grew(before.dimensions, after.dimensions) && !fitsInside(after.dimensions, container)) return `Too big for ${tent ? 'this tent' : 'this room'}`;
   const to = getShelfSurfacesFt(after);
-  const tiers = getShelfTiers(after);
-  for (const slot of plantsIn(before, room, tent)) {
-    const level = mapLevel(slot.tier, before, after);
-    const tier = level === null ? undefined : tiers[level];
-    if (!tier || slot.tray >= tier.trays || tier.insert !== getShelfTiers(before)[slot.tier]?.insert) return `Clear the plants from the ${describeLevel(slot.tier, getShelfCount(before))} first`;
-  }
   const smaller = after.dimensions.length < before.dimensions.length - 0.01 || after.dimensions.width < before.dimensions.width - 0.01;
   for (const c of getShelfContents(before, room, tent)) {
     if (smaller) return `Move ${c.name} off it first`;
     const level = mapLevel(c.level, before, after);
     if (level === null) return `Move ${c.name} off that shelf first`;
     if (c.heightFt > clearanceFt(to, level, container.height) + 0.02) return `${c.name} would no longer fit`;
-    if (tiers[level].trays > 0 && !c.hangs) return `Move ${c.name} off that shelf first`;
   }
   return null;
 }
@@ -303,7 +339,6 @@ export function carryShelfContents(prev: Room, next: Room): Room {
       if (prevTent && !host) continue;
       const after = (host ? host.items : next.items).find(i => i.id === before.id) as EquipmentItem | undefined;
       if (after === before) continue;
-      if (after && getShelfCount(after) !== getShelfCount(before)) out = remapTrayLevels(out, before, after);
       const contents = getShelfContents(before, prev, prevTent);
       if (contents.length === 0) continue;
       const surfaces = after?.position ? getShelfSurfacesFt(after) : null;
@@ -333,21 +368,6 @@ export function carryShelfContents(prev: Room, next: Room): Room {
   return settleOnFloorShelves(prev, out);
 }
 
-/** Plants, heat mats and feed lines name a shelf by its number, which changes when shelves are added or removed. */
-function remapTrayLevels(room: Room, before: EquipmentItem, after: EquipmentItem): Room {
-  const map = (tier: number) => mapLevel(tier, before, after) ?? -1; // -1 is no shelf: the later syncs unlink it
-  const remap = (i: Item): Item => {
-    if (i.category === 'plant' && i.rackSlot?.rackId === before.id) return { ...i, rackSlot: { ...i.rackSlot, tier: map(i.rackSlot.tier) } };
-    if (i.category !== 'equipment') return i;
-    if (i.attachedToId === before.id && i.attachedRackTray) return { ...i, attachedRackTray: { ...i.attachedRackTray, tier: map(i.attachedRackTray.tier) } };
-    if (i.feedTargets?.some(t => t.id === before.id && t.tier !== undefined)) {
-      return { ...i, feedTargets: i.feedTargets.map(t => (t.id === before.id && t.tier !== undefined ? { ...t, tier: map(t.tier) } : t)).filter(t => t.tier !== -1) };
-    }
-    return i;
-  };
-  return { ...room, items: room.items.map(remap), tents: room.tents.map(t => ({ ...t, items: t.items.map(remap) })) };
-}
-
 /** Lifts things standing on the floor onto the floor-level shelf of a unit that was just put there or changed. */
 function settleOnFloorShelves(prev: Room, room: Room): Room {
   let out = room;
@@ -355,7 +375,7 @@ function settleOnFloorShelves(prev: Room, room: Room): Room {
     const before = tent ? prev.tents.find(t => t.id === tent.id)?.items ?? [] : prev.items;
     for (const shelf of shelvesIn(room, tent)) {
       const surface = getShelfSurfacesFt(shelf)[0];
-      if (surface > 0.13 || getShelfTiers(shelf)[0].trays > 0 || before.includes(shelf)) continue;
+      if (surface > 0.13 || before.includes(shelf)) continue;
       const lifted = new Set(thingsIn(out, tent && out.tents.find(t => t.id === tent.id)).flatMap(t => {
         const c = thingCentre(t, out);
         const d = thingDims(t);

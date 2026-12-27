@@ -73,7 +73,8 @@ import { isPlantHarvestable } from '../../utils/plantLifecycle';
 import { carryShelfContents, hasShelves } from '../../utils/shelfPlacement';
 import { isStorageShelf } from '../../utils/shelves';
 import { PendingPlacement, syncRoomRacks } from '../../utils/spatial';
-import { getRackSlotCode, getRackTrayAt, hasSeedTrays, mistRackTray } from '../../utils/growRacks';
+import { hasCells, isPlanter, isSeedTray, mistSeedTray } from '../../utils/planters';
+import { getEmptyPot } from '../../utils/planting';
 import { getEquipmentActivity } from '../../utils/equipmentStatus';
 import { migrateEquipmentLinks, getReservoirLiters, getReservoirLevelL, isReservoirEmpty, refillReservoir, getBucketCapacityL, getBucketLevelL, isBucketFull, emptyBucket } from '../../utils/equipmentLinks';
 import { 
@@ -132,7 +133,7 @@ function getSpawnPoint(room: Room): { x: number; y: number; facing: number } {
 interface GameWorldProps {
   state: SimulationState;
   onUpdateState: (updater: (prev: SimulationState) => SimulationState) => void;
-  onOpenAddItem: (tentId?: string, rackId?: string) => void;
+  onOpenAddItem: (tentId?: string, planterId?: string) => void;
   /** A tent or item picked in the Add dialog, waiting for a spot to be clicked. */
   pendingPlacement?: PendingPlacement | null;
   /** Adds it. `exact`: at its current position (it was clicked into place), else wherever there's room. */
@@ -608,8 +609,9 @@ export const GameWorld: React.FC<GameWorldProps> = ({
     }
   };
 
-  // Placing a new tent or item with the mouse: Q turns a tent or shelf unit, Esc or right-click cancels
+  // Placing a new tent or item with the mouse: Q turns a tent, shelf, tray or bed, Esc or right-click cancels
   const [tentTurned, setTentTurned] = useState(false);
+  const canTurn = (item: Item) => isStorageShelf(item) || hasCells(item);
   const placing: PendingPlacement | null = !pendingPlacement ? null
     : pendingPlacement.kind === 'tent' && tentTurned ? {
         kind: 'tent',
@@ -618,7 +620,7 @@ export const GameWorld: React.FC<GameWorldProps> = ({
           dimensions: { ...pendingPlacement.tent.dimensions, length: pendingPlacement.tent.dimensions.width, width: pendingPlacement.tent.dimensions.length }
         }
       }
-    : pendingPlacement.kind === 'item' && tentTurned && isStorageShelf(pendingPlacement.item) ? {
+    : pendingPlacement.kind === 'item' && tentTurned && canTurn(pendingPlacement.item) ? {
         ...pendingPlacement,
         item: {
           ...pendingPlacement.item,
@@ -1044,9 +1046,9 @@ export const GameWorld: React.FC<GameWorldProps> = ({
         return next;
       });
       addFloatingText('+Nutrients & Vitality 🧪', px, py, '#a78bfa');
-    } else if (activeTool === 'mist' && crop.category === 'plant' && crop.rackSlot) {
+    } else if (activeTool === 'mist' && crop.category === 'plant' && crop.containerType?.startsWith('tray_') && crop.rackSlot) {
       // A sown cell: mist its whole tray (seeds and seedlings share the tray and its dome)
-      mistTray(crop.rackSlot.rackId, tentId, crop.rackSlot.tier, crop.rackSlot.tray, px, py);
+      mistTray(crop.rackSlot.rackId, tentId, px, py);
     } else if (activeTool === 'mist') {
       soundEffects.playWater();
       onUpdateState(prev => {
@@ -1193,12 +1195,17 @@ export const GameWorld: React.FC<GameWorldProps> = ({
     };
   };
 
-  // Helper to remove crop upon harvest
+  // Helper to remove crop upon harvest; a pot stays behind, empty
   const removeCropFromSimulation = (
     simState: SimulationState, 
     cropId: string, 
     tentId?: string
   ): SimulationState => {
+    const leavePot = (it: Item): Item[] => {
+      if (it.id !== cropId) return [it];
+      const pot = it.category === 'plant' ? getEmptyPot(it) : null;
+      return pot ? [pot] : [];
+    };
     const currentRooms = simState.rooms && simState.rooms.length > 0 ? simState.rooms : [simState.room];
     const activeRId = simState.activeRoomId || simState.room.id;
 
@@ -1212,14 +1219,14 @@ export const GameWorld: React.FC<GameWorldProps> = ({
             if (t.id !== tentId) return t;
             return {
               ...t,
-              items: t.items.filter(it => it.id !== cropId)
+              items: t.items.flatMap(leavePot)
             };
           })
         };
       } else {
         return {
           ...rm,
-          items: rm.items.filter(it => it.id !== cropId)
+          items: rm.items.flatMap(leavePot)
         };
       }
     });
@@ -1234,7 +1241,7 @@ export const GameWorld: React.FC<GameWorldProps> = ({
   };
 
   // Mist one seed tray: dampens every sown cell's surface and fills its dome with mist
-  const mistTray = (rackId: string, tentId: string | undefined, tier: number, tray: number, px: number, py: number) => {
+  const mistTray = (trayId: string, tentId: string | undefined, px: number, py: number) => {
     soundEffects.playWater();
     onUpdateState(prev => {
       const currentRooms = prev.rooms && prev.rooms.length > 0 ? prev.rooms : [prev.room];
@@ -1242,20 +1249,19 @@ export const GameWorld: React.FC<GameWorldProps> = ({
       const updatedRooms = currentRooms.map(rm => {
         if (rm.id !== activeRId) return rm;
         if (tentId) {
-          return { ...rm, tents: rm.tents.map(t => (t.id === tentId ? { ...t, items: mistRackTray(rackId, t.items, tier, tray, prev.simTime) } : t)) };
+          return { ...rm, tents: rm.tents.map(t => (t.id === tentId ? { ...t, items: mistSeedTray(trayId, t.items, prev.simTime) } : t)) };
         }
-        return { ...rm, items: mistRackTray(rackId, rm.items, tier, tray, prev.simTime) };
+        return { ...rm, items: mistSeedTray(trayId, rm.items, prev.simTime) };
       });
       const updatedActiveRoom = updatedRooms.find(r => r.id === activeRId) || updatedRooms[0];
-      const rack = [...updatedActiveRoom.items, ...updatedActiveRoom.tents.flatMap(t => t.items)].find(i => i.id === rackId);
-      const code = rack && hasSeedTrays(rack) ? getRackSlotCode(rack, { rackId, tier, tray, cell: 0 }).split('-')[0] : '';
+      const tray = [...updatedActiveRoom.items, ...updatedActiveRoom.tents.flatMap(t => t.items)].find(i => i.id === trayId);
       const next: SimulationState = { ...prev, rooms: updatedRooms, room: updatedActiveRoom };
       next.journal = [...prev.journal, {
         id: `j-${Date.now()}`,
         time: prev.simTime,
         type: 'action',
         category: 'care',
-        title: `💨 Misted tray ${code}${rack ? ` on ${rack.name}` : ''}`,
+        title: `💨 Misted ${tray?.name ?? 'seed tray'}`,
         message: 'Fine mist over the tray: cell surfaces dampened and humidity raised under the dome.'
       }];
       broadcastSimulationState(next);
@@ -1265,13 +1271,16 @@ export const GameWorld: React.FC<GameWorldProps> = ({
   };
 
   // ---- 3D scene interactions ----
-  const handleSceneClickItem = (item: Item, tentId: string | undefined, worldPos: Vec3, hitPoint?: Vec3) => {
+  const handleSceneClickItem = (item: Item, tentId: string | undefined, worldPos: Vec3, _hitPoint?: Vec3) => {
     const [x, , y] = worldPos;
-    // Mist tool on seed trays: mist the tray that was clicked
-    if (activeTool === 'mist' && hasSeedTrays(item)) {
-      const [hx, hy, hz] = hitPoint ?? worldPos;
-      const at = getRackTrayAt(item, hx - worldPos[0], hz - worldPos[2], hy - worldPos[1]);
-      if (at) mistTray(item.id, tentId, at.tier, at.tray, x, y);
+    if (activeTool === 'mist' && isSeedTray(item)) {
+      mistTray(item.id, tentId, x, y);
+      return;
+    }
+    // Build tool on a pot, tray or bed: plant in it
+    if (activeTool === 'build' && isPlanter(item)) {
+      soundEffects.playClick();
+      onOpenAddItem(tentId, item.id);
       return;
     }
     // For farming crop actions (watering/feeding/misting/harvesting plants & mushrooms with hotbar tools)
@@ -2518,7 +2527,7 @@ export const GameWorld: React.FC<GameWorldProps> = ({
               <b className="text-emerald-300">Placing {placingSubject.name}</b>
               {placing.kind === 'tent'
                 ? ` (${placingSubject.dimensions.length}′ × ${placingSubject.dimensions.width}′) · Click to place · Q: turn`
-                : ` in ${placingHost ? placingHost.name : currentRoom.name} · Click to place${placing.kind === 'item' && isStorageShelf(placing.item) ? ' · Q: turn' : ''}`}
+                : ` in ${placingHost ? placingHost.name : currentRoom.name} · Click to place${placing.kind === 'item' && canTurn(placing.item) ? ' · Q: turn' : ''}`}
               {!(placing.kind === 'item' && isStorageShelf(placing.item)) && hasShelves(currentRoom, placingHost) && ' · Point at a shelf to put it there'}
               {' · Esc / right-click: cancel'}
             </span>
@@ -3170,9 +3179,9 @@ export const GameWorld: React.FC<GameWorldProps> = ({
                     return next;
                   });
                 }}
-                onOpenAddItem={(tentId, rackId) => {
+                onOpenAddItem={(tentId, planterId) => {
                   setInGameInspectorTarget(null);
-                  onOpenAddItem(tentId, rackId);
+                  onOpenAddItem(tentId, planterId);
                 }}
                 onHarvestPlant={(plant, tentId) => {
                   if (onHarvestPlant) {

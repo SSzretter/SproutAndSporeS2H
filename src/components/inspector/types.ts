@@ -39,7 +39,7 @@ export interface ItemInspectorProps {
   onSelectRoom: () => void;
   onSelectTent: (tentId: string) => void;
   onSelectItem: (itemId: string, parentTentId?: string | null) => void;
-  onOpenAddItem: (tentId?: string, rackId?: string) => void; // rackId: open on the Plant tab, sowing into that shelf's seed trays
+  onOpenAddItem: (tentId?: string, planterId?: string) => void; // planterId: plant in that tray, bed or pot, or put containers on that wire shelf
   onHarvestPlant: (plant: PlantItem, tentId?: string) => void;
   onHarvestMushroom: (mushroom: MushroomItem, tentId?: string) => void;
   onAddHarvestsToFacility?: (harvests: HarvestRecord[]) => void;
@@ -110,7 +110,7 @@ export interface PlantMilestone {
   reached: boolean;
 }
 
-import { TrayMicroclimate } from '../../utils/growRacks';
+import { TrayMicroclimate } from '../../utils/planters';
 
 export interface PlantLocals {
   plant: PlantItem;
@@ -125,7 +125,7 @@ export interface PlantLocals {
   req: StageConditionRequirements;
   milestones: PlantMilestone[];
   trayMicro?: TrayMicroclimate;
-  rack?: EquipmentItem;
+  tray?: EquipmentItem;
 }
 
 export interface EquipmentLocals {

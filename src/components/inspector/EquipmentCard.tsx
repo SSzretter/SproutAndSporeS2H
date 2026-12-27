@@ -12,6 +12,8 @@ import { HvacRegisterCard } from './HvacRegisterCard';
 import { InlineFanDuctCard } from './InlineFanDuctCard';
 import { HeatMatCard } from './HeatMatCard';
 import { StorageShelfCard } from './StorageShelfCard';
+import { PlanterCard } from './PlanterCard';
+import { isPlanter } from '../../utils/planters';
 import { NutrientReservoirCard } from './NutrientReservoirCard';
 import type { ItemSectionProps } from './types';
 
@@ -22,8 +24,9 @@ export const EquipmentCard: React.FC<ItemSectionProps> = (props) => {
     <>
       {currentItem.category === 'equipment' && (() => {
         const eq = currentItem as EquipmentItem;
-        // A rack is passive shelving: no power or controller, just its shelves and trays
+        // Shelves and containers have no power or controller
         if (eq.type === 'storage_shelf') return <StorageShelfCard {...props} eq={eq} />;
+        if (isPlanter(eq)) return <PlanterCard {...props} eq={eq} />;
         const currentMode = eq.controlMode || 'auto';
         const triggers = eq.autoTriggers || {};
 

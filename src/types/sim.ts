@@ -88,10 +88,10 @@ export type ContainerType =
   | 'dwc_reservoir_bucket'// 5-Gallon DWC Deep Water Reservoir Bucket with Net Pot & Air Stone
   | 'flood_drain_tray'    // Hydroponic Ebb & Flow Flood Tray
   | 'aeroponic_chamber'   // Sealed Aeroponic Mist Chamber
-  | 'tray_cell'           // One cell of a seed tray on a wire shelf
-  | 'tray_pot';           // Square pot standing in a seed tray on a wire shelf
+  | 'tray_cell'           // One cell of a seed tray
+  | 'tray_pot';           // Square pot standing in a seed tray
 
-// What sits in a seed tray on a wire shelf (see TRAY_INSERTS in growRacks.ts)
+// What sits in a seed tray (see TRAY_INSERTS in planters.ts)
 export type TrayInsertType =
   | 'cells_18'      // 18-cell jumbo deep insert (3 × 6)
   | 'cells_24'      // 24-cell insert (4 × 6)
@@ -105,27 +105,14 @@ export type TrayInsertType =
   | 'pots_3_5in_18' // 18 × 3.5" square pots (3 × 6)
   | 'microgreens_mesh'; // 1-site open flood mesh / capillary mat (10" × 20")
 
-/** The seed trays on one wire shelf (tiers are listed bottom to top). */
-export interface RackTier {
-  trays: number;          // Seed trays on this shelf (0 = a plain shelf)
-  insert: TrayInsertType; // Insert used in every tray on this shelf
-  domes?: boolean[];      // Per-tray boolean: true if a humidity dome is placed over tray [tr]
-  domeVentsOpen?: boolean[]; // Per-tray boolean: true if the humidity dome's top vents are rotated open
-  domeHeightsIn?: number[]; // Per-tray dome height in inches: e.g. 7 (standard propagation dome) or 4
-  mistedAt?: number[];      // Per-tray sim time it was last misted (wet surfaces and mist inside the dome)
-}
-
-/** What a nutrient reservoir's pump feeds: a plant, or a wire shelf's trays (one shelf, or every shelf when tier is unset). */
+/** What a nutrient reservoir's pump feeds: a plant, or everything in a seed tray, bed or pot. */
 export interface ReservoirFeedTarget {
   id: string;
-  tier?: number;
 }
 
-/** Where a plant sits on a wire shelf unit: shelf, tray on that shelf, and cell / pot in the tray (all 0-based). */
+/** The seed tray or raised bed a plant is sown in, and which of its cells / spots it has (0-based). */
 export interface RackSlot {
   rackId: string;
-  tier: number;
-  tray: number;
   cell: number;
 }
 
@@ -208,7 +195,7 @@ export interface PlantItem {
   containerDimensions?: Dimensions; // Physical pot / bed / bucket size (ft), derived from containerType + volume
   growingMedium?: GrowingMedium;
   nutrientProgram?: NutrientProgram;
-  rackSlot?: RackSlot; // Sown into a seed tray: position, cell size and container follow the rack
+  rackSlot?: RackSlot; // Sown into a seed tray or raised bed: position, root volume and container follow it
 
   // Real-time Soil & Hydroponic Dynamics:
   soilPh?: number;             // 5.2 - 7.5 (soil optimal 6.2 - 6.8; hydro optimal 5.6 - 6.2)
@@ -278,8 +265,11 @@ export type EquipmentType =
   | 'heat_mat'
   | 'portable_ac'    // Room A/C: removes heat (BTU rating) and moisture, vents its own heat outside
   | 'hvac_register'  // Supply register from the house's central system: heated / cooled air at a CFM
-  | 'storage_shelf'  // Wire shelf unit: items and tents stand on its shelves, plants grow in its seed trays (PlantItem.rackSlot)
-  | 'nutrient_reservoir'; // Tank of nutrient solution with a pump feeding hydro plants / rack shelves (feedTargets)
+  | 'storage_shelf'  // Wire shelf unit: items and tents stand on its shelves
+  | 'seed_tray'      // Tray with a cell or pot insert; its plants point to it (PlantItem.rackSlot)
+  | 'raised_bed'     // Bed (or dug plot) with one planting spot per square foot, linked the same way
+  | 'plant_pot'      // Empty pot or bucket; planting in it turns it into the PlantItem
+  | 'nutrient_reservoir'; // Tank of nutrient solution with a pump feeding plants, trays and beds (feedTargets)
 
 export type EquipmentControlMode = 'auto' | 'manual' | 'schedule' | 'cycle';
 
@@ -336,16 +326,17 @@ export interface EquipmentItem {
   coolingCapacityBtu?: number; // Portable A/C rated cooling (BTU/h); defaults from the name ("8,000 BTU")
   registerMode?: 'cool' | 'heat' | 'auto' | 'off'; // HVAC register: what the house system supplies through it
   attachedToId?: string; // Heat mat: the tent id (under its floor tray) or the item it sits under / is wrapped around
-  attachedRackTray?: { tier: number; tray: number }; // Heat mat under one seed tray of the wire shelf in attachedToId
   shelfHeightsIn?: number[]; // Wire shelf: height of each shelf off the floor (in), bottom to top; the posts are dimensions.height
   shelfCasters?: boolean; // Wire shelf: on wheels, which lift its bottom shelf
-  rackTiers?: RackTier[]; // Wire shelf: the seed trays on each shelf, bottom to top
-  rackType?: 'standard' | 'ebb_and_flow'; // Older saves: a wire shelf whose trays flood by themselves
-  ebbFlowIntegratedPump?: boolean; // Ebb & Flow rack: integrated submersible flood pump
-  ebbFlowFloodsPerDay?: number; // Ebb & Flow rack: automated flood cycles per day
-  ebbFlowFloodDurationMin?: number; // Ebb & Flow rack: minutes per flood soak
-  ebbFlowManualFloodActive?: boolean; // Ebb & Flow rack: temporary manual flood active
-  integratedReservoirL?: number; // Ebb & Flow rack: capacity of integrated bottom nutrient solution tank
+  trayInsert?: TrayInsertType; // Seed tray: what's in it
+  dome?: { heightIn: number; ventsOpen: boolean }; // Seed tray: its humidity dome, when it has one
+  mistedAt?: number; // Seed tray: sim time it was last misted
+  containerType?: ContainerType; // Empty pot, bed or plot: what it is
+  containerVolumeGallons?: number; // Empty pot: size
+  growingMedium?: GrowingMedium; // Seed tray, bed or empty pot: what it's filled with
+  rackType?: 'ebb_and_flow'; // Older saves: a seed tray that floods by itself
+  ebbFlowFloodsPerDay?: number; // Self-flooding tray: flood cycles per day
+  ebbFlowFloodDurationMin?: number; // Self-flooding tray: minutes per flood
   nutrientCapacityL?: number; // Nutrient reservoir: tank size (litres)
   nutrientLevelL?: number; // Nutrient reservoir: solution left (litres)
   nutrientEcPpm?: number; // Nutrient reservoir: solution strength (ppm, 500 scale)
@@ -356,7 +347,7 @@ export interface EquipmentItem {
   floodsPerDay?: number; // Flood mode: timer cycles per day, evenly spaced from floodStartHour
   floodMinutes?: number; // Flood mode: how long each flood runs
   floodStartHour?: number; // Flood mode: hour of the first flood of the day
-  feedTargets?: ReservoirFeedTarget[]; // Nutrient reservoir: plants / rack shelves its lines run to (anywhere in its room)
+  feedTargets?: ReservoirFeedTarget[]; // Nutrient reservoir: plants, seed trays and beds its lines run to (anywhere in its room)
   waterConditioning?: 'none' | 'chiller' | 'heater' | 'both'; // Nutrient reservoir: water chiller and / or aquarium heater
   waterTargetTempF?: number; // Nutrient reservoir: temperature the chiller / heater holds the solution at
   airStone?: boolean; // Nutrient reservoir: air pump + air stone oxygenating the solution

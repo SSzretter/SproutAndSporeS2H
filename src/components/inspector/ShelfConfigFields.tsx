@@ -1,11 +1,10 @@
 import React from 'react';
 import { Minus, Plus } from 'lucide-react';
-import { EquipmentItem, TrayInsertType } from '../../types/sim';
+import { EquipmentItem } from '../../types/sim';
 import { CommitNumberInput } from '../CommitNumberInput';
-import { TRAY_INSERTS, TRAY_INSERT_TYPES } from '../../utils/growRacks';
 import {
-  editShelf, getLowestShelfIn, getMaxShelves, getPostHeightIn, getShelfHeightsIn, getShelfLabel, getShelfTiers, getTraysPerShelf, POST_MAX_IN, POST_MIN_IN,
-  setShelfTrays, SHELF_MIN_GAP_IN, ShelfEdit
+  editShelf, getLowestShelfIn, getMaxShelves, getPostHeightIn, getShelfHeightsIn, getShelfLabel, POST_MAX_IN, POST_MIN_IN,
+  SHELF_MIN_GAP_IN, ShelfEdit
 } from '../../utils/shelves';
 
 /** Size, casters and shelves of a wire shelf unit. `issueFor` says why a change isn't possible right now. */
@@ -13,13 +12,10 @@ export const ShelfConfigFields: React.FC<{
   shelf: EquipmentItem;
   onChange: (next: EquipmentItem) => void;
   issueFor?: (next: EquipmentItem) => string | null;
-  trays?: 'unit' | 'shelf'; // one switch for the whole unit, or a choice per shelf
-}> = ({ shelf, onChange, issueFor, trays = 'shelf' }) => {
+}> = ({ shelf, onChange, issueFor }) => {
   const heights = getShelfHeightsIn(shelf);
-  const tiers = getShelfTiers(shelf);
   const postIn = getPostHeightIn(shelf);
   const count = heights.length;
-  const holdsTrays = getTraysPerShelf(shelf.dimensions) > 0;
   const [refused, setRefused] = React.useState<string | null>(null);
 
   // A refused number is put back by remounting the fields
@@ -63,18 +59,6 @@ export const ShelfConfigFields: React.FC<{
           <input type="checkbox" className="accent-emerald-500" checked={!!shelf.shelfCasters} onChange={e => edit({ casters: e.target.checked })} />
           Casters
         </label>
-        {trays === 'unit' && (
-          <label className="flex items-center gap-2">
-            <input
-              type="checkbox"
-              className="accent-emerald-500"
-              disabled={!holdsTrays}
-              checked={tiers.some(t => t.trays > 0)}
-              onChange={e => apply(heights.reduce((s, _, i) => setShelfTrays(s, i, e.target.checked ? 'cells_72' : null), shelf))}
-            />
-            Seed trays on the shelves
-          </label>
-        )}
       </div>
 
       <div className="space-y-1">
@@ -90,18 +74,6 @@ export const ShelfConfigFields: React.FC<{
               className={input}
             />
             <span className="text-zinc-500 shrink-0">in up</span>
-            {trays === 'shelf' && (
-              <select
-                aria-label="Seed trays on this shelf"
-                value={tiers[i].trays > 0 ? tiers[i].insert : ''}
-                disabled={!holdsTrays}
-                onChange={e => apply(setShelfTrays(shelf, i, (e.target.value || null) as TrayInsertType | null))}
-                className="flex-1 min-w-0 bg-zinc-900 border border-zinc-700 focus:border-emerald-500 rounded-lg px-2 py-1 text-zinc-200 disabled:opacity-50"
-              >
-                <option value="">No seed trays</option>
-                {TRAY_INSERT_TYPES.map(t => <option key={t} value={t}>Seed trays: {TRAY_INSERTS[t].label}</option>)}
-              </select>
-            )}
           </div>
         ))}
       </div>

@@ -5,6 +5,7 @@ import { getReservoirLevelL, getReservoirLiters, isReservoirEmpty, getBucketLeve
 import { getNutrientCapacityL, getNutrientLevelL, isNutrientReservoirEmpty } from '../../utils/nutrientReservoirs';
 import { isLightScheduledOn } from '../../utils/roomThermal';
 import { StorageShelfModel } from './StorageShelfModel';
+import { BedModel, EmptyPotModel, SeedTrayModel } from './PlanterModels';
 import { AssetSlot, FluorescentFixture, InlineFan, PendantLamp, ReservoirTote } from './AssetModels';
 import { DehumidifierModel, HeaterModel, HumidifierModel, LedFixtureModel, OscillatingFanModel, PortableAcModel, quarterTurn } from './ApplianceModels';
 
@@ -37,8 +38,8 @@ function HangingCords({ length, width, topY, hangFt }: { length: number; width: 
 }
 
 /** How an attached heat mat is shown: as a band wrapped around a tank, or faintly under a tent's floor tray. */
-// rack_tray: under one seed tray of a wire shelf, its long side turned to match the tray's
-export type HeatMatMount = { kind: 'wrap'; radius: number; height: number } | { kind: 'under_tray' } | { kind: 'rack_tray'; longAlongX: boolean };
+// seed_tray: under a seed tray, its long side turned to match the tray's
+export type HeatMatMount = { kind: 'wrap'; radius: number; height: number } | { kind: 'under_tray' } | { kind: 'seed_tray'; longAlongX: boolean };
 
 /** `faceYaw`: heading (radians about +Y, 0 = +Z) for gear with a front, such as fans. */
 export function EquipmentModel({ eq, hangFt = 0, matMount, simHour = 12, faceYaw = 0 }: { eq: EquipmentItem; hangFt?: number; matMount?: HeatMatMount; simHour?: number; faceYaw?: number }) {
@@ -50,6 +51,12 @@ export function EquipmentModel({ eq, hangFt = 0, matMount, simHour = 12, faceYaw
   switch (eq.type) {
     case 'storage_shelf':
       return <StorageShelfModel eq={eq} />;
+    case 'seed_tray':
+      return <SeedTrayModel eq={eq} />;
+    case 'raised_bed':
+      return <BedModel eq={eq} />;
+    case 'plant_pot':
+      return <EmptyPotModel eq={eq} />;
     case 'nutrient_reservoir': {
       // Black tote with a lid; a translucent strip on the side shows the solution level
       const fill = getNutrientLevelL(eq) / getNutrientCapacityL(eq);
@@ -199,7 +206,7 @@ export function EquipmentModel({ eq, hangFt = 0, matMount, simHour = 12, faceYaw
           </mesh>
         );
       }
-      const [matX, matZ] = matMount?.kind === 'rack_tray'
+      const [matX, matZ] = matMount?.kind === 'seed_tray'
         ? (matMount.longAlongX ? [Math.max(L, W), Math.min(L, W)] : [Math.min(L, W), Math.max(L, W)])
         : [L, W];
       return (

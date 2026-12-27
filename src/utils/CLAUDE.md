@@ -59,7 +59,7 @@ Room temperature, RH and CO2 are stored unrounded, because per-minute changes ar
 - **Heat mats** carry `attachedToId`, which is one of:
   - their tent's id: under the floor tray, warming every pot or container in the tent at reduced strength;
   - an item in the same container: under a plant pot or mushroom container, warming its root zone or substrate;
-  - a wire shelf with seed trays, with `attachedRackTray` naming the shelf and tray: under that tray, warming every cell in it at full strength. Plants in rack cells can't take a mat of their own. A loose or tent-floor mat counts as the rack's floor mat (bottom shelf most);
+  - a seed tray: warming every cell in it at full strength. Sown plants can't take a mat of their own. A loose or tent-floor mat counts as the trays' floor mat (those near the floor most);
   - a humidifier it is wrapped around: heating its reservoir by water volume and mat wattage.
 
   Attached mats have no position of their own (`getAttachedPosition`).
@@ -112,13 +112,20 @@ Room temperature, RH and CO2 are stored unrounded, because per-minute changes ar
 
 **Light on plants** (`plantLight.ts`): plants in a tent get only that tent's grow lights (from watts over floor area). Plants on a room or garden floor each get their own reading from `createRoomPlantLight(room, simTime)`: sun outdoors, plus every grow light and lamp prop with a clear straight line to the canopy. Tents, interior walls (doors count as shut) and a house's outside walls block it; window daylight isn't counted. It also gives each plant's photoperiod (hours above `PLANT_DAY_PPFD`), so lamps at ceiling height don't break the night but lowered ones do. Use it, not `room.climate.lightPPFD` (a floor average for display), for anything about a room plant's light.
 
-**Wire shelves** (`shelves.ts`, `shelfPlacement.ts`): one `storage_shelf` equipment type covers racks in a room, shelves inside a tent and seed-tray racks. Keep it simple: footprint, post height (`dimensions.height`), `shelfHeightsIn`, `shelfCasters` (off by default; on lifts the bottom shelf to 6", off lets it sit at 1"). All edits go through `editShelf`, which respaces shelves; `getShelfChangeIssue` says why one can't be made. No brand names in shelf or gear options.
-- Seed trays (`growRacks.ts`): `rackTiers[i]` is what shelf `i` holds (`trays: 0` = plain). A shelf is filled with as many trays as fit, and how they lie follows from the footprint (`getTrayGrid`). `hasSeedTrays` tells tray shelves apart. Changing the shelf count renumbers plants, mats and feed lines (`remapTrayLevels`).
+**Wire shelves** (`shelves.ts`, `shelfPlacement.ts`): one `storage_shelf` equipment type covers racks in a room and shelves inside a tent. Keep it simple: footprint, post height (`dimensions.height`), `shelfHeightsIn`, `shelfCasters` (off by default; on lifts the bottom shelf to 6", off lets it sit at 1"). All edits go through `editShelf`, which respaces shelves; `getShelfChangeIssue` says why one can't be made. No brand names in shelf or gear options.
 - `migrateShelf` (in `syncItemGeometry`) converts older saves' `grow_rack` and wheeled `storage_shelf` units.
 - A shelf on the floor blocks nothing: things standing where one is placed are lifted onto it (`settleOnFloorShelves`).
 - Nothing links to a shelf: an item or tent is on one when its base is at a shelf surface inside the footprint (`getShelfUnder`, `getShelfContents`). Grow lights hang under the shelf above.
 - Every handler that edits or removes an item runs `carryShelfContents(prevRoom, nextRoom)`, before `syncRoomRacks`, so contents follow the unit or go to the floor.
 - Overlap checks see a unit as thin plates (`getSolidSpans`), so things fit between shelves; auto-placing still avoids its whole box.
+
+**Containers** (`planters.ts`, `planting.ts`): plants grow only in containers, which are equipment items.
+- `seed_tray` (`trayInsert`, `dome`, `mistedAt`) and `raised_bed` (one spot per sq ft; `containerType` `in_ground_earth` makes it a dug plot) hold many plants. Each is a `PlantItem` with `rackSlot: { rackId, cell }`; `syncRackedPlants` derives its position, container and root volume (a bed's soil is shared by its plants).
+- `plant_pot` is an empty pot or bucket. Planting replaces it with a `PlantItem` of the same id and place, so mats and feed lines stay; `getEmptyPot` is the way back (harvest, "keep the pot").
+- What a plant is grown in and how (`systemType`, nutrients) follows from the container and its `growingMedium` (`startInContainer`). Don't ask for it in the plant form.
+- `placePlanters` arranges several on a shelf or floor. `getTrayMicroclimate` gives a tray's own air (dome, mats, shade from trays above).
+- `trayMigration.ts` splits trays that older saves kept inside a shelf (`rackTiers`) into items. It must run before `migrateEquipmentLinks`.
+- `clearHarvestedPlants` runs at the end of each tick: a worker's harvest frees the pot or cell.
 
 **Lamps use power:** `getLampWatts` (catalog `lightWatts` × brightness) feeds the room's energy meter as lighting, yard lamps included, and heats the room when the lamp is inside it.
 

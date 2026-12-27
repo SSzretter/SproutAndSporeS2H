@@ -2,6 +2,7 @@ import { SimulationState, Room, Tent, PlantItem, MushroomItem, EquipmentItem, Ou
 import { simulateOutsideConditions, calculateVPD } from './physics';
 import { getDefaultSpatialPosition, getDefaultItemDimensions, syncItemGeometry, syncRoomRacks } from './spatial';
 import { migrateEquipmentLinks } from './equipmentLinks';
+import { splitShelfTrays } from './trayMigration';
 import { createHvacRegister, migrateRoomClimateControl } from './roomThermal';
 import { ensurePersonNpcFields } from './npcWorker';
 import { ensureRoomDoorLinks } from './roomDoorways';
@@ -854,7 +855,7 @@ export function normalizeSimulationState(rawState: SimulationState): SimulationS
     // Backfill equipment links and re-seat plants in their seed tray cells
     state.rooms = state.rooms.map(rm => {
       try {
-        return syncRoomRacks(migrateEquipmentLinks(migrateRoomClimateControl(rm)));
+        return syncRoomRacks(migrateEquipmentLinks(splitShelfTrays(migrateRoomClimateControl(rm))));
       } catch (rackErr) {
         console.warn('Non-fatal error syncing room racks:', rackErr);
         return rm;
@@ -932,7 +933,7 @@ export function normalizeSimulationState(rawState: SimulationState): SimulationS
         });
         const roomTents = (rm.tents || []).map((t, tIdx) => migrateTent(t, tIdx, rm.dimensions));
         try {
-          return syncRoomRacks(migrateEquipmentLinks(migrateRoomClimateControl({ ...rm, items: roomItems, tents: roomTents })));
+          return syncRoomRacks(migrateEquipmentLinks(splitShelfTrays(migrateRoomClimateControl({ ...rm, items: roomItems, tents: roomTents }))));
         } catch {
           return { ...rm, items: roomItems, tents: roomTents, climate: rm.climate || fallbackOutside };
         }

@@ -2,7 +2,7 @@ import React, { useEffect, useMemo } from 'react';
 import * as THREE from 'three';
 import { EquipmentItem, Room, Tent } from '../../types/sim';
 import { tentWorldOrigin, itemWorldPosition } from './coords';
-import { getRackTiers, getTierShelfHeightFt, hasSeedTrays, SEED_TRAY } from '../../utils/growRacks';
+import { hasCells, isPlantPot } from '../../utils/planters';
 
 const MIST_HOSE_RADIUS_FT = 0.07; // ~1.7" flexible mist hose
 const CO2_TUBE_RADIUS_FT = 0.02; // ~1/4" CO2 injection tubing
@@ -135,8 +135,8 @@ function FeedLine({ from, to }: { from: [number, number, number]; to: [number, n
 }
 
 /**
- * Feed lines from a nutrient reservoir to what it feeds, anywhere in the room: one line per fed rack
- * shelf (to the shelf's tray at the end of the rack nearest the tank) and one per fed plant (to its pot rim).
+ * Feed lines from a nutrient reservoir to what it feeds, anywhere in the room: one line per
+ * fed tray or bed (to its near end) and one per fed pot (to its rim).
  */
 export function FeedLinesModel({ eq, room, tent }: { eq: EquipmentItem; room: Room; tent?: Tent }) {
   // Targets can stand anywhere in the room: on its floor or in any tent
@@ -152,13 +152,9 @@ export function FeedLinesModel({ eq, room, tent }: { eq: EquipmentItem; room: Ro
     if (!found) continue;
     const { item, host } = found;
     const [x, y, z] = itemWorldPosition(item, room, host);
-    if (hasSeedTrays(item)) {
-      const endX = rx < x ? x - item.dimensions.length / 2 + 0.15 : x + item.dimensions.length / 2 - 0.15;
-      for (const [tier, { trays }] of getRackTiers(item).entries()) {
-        if (trays === 0) continue;
-        if (target.tier !== undefined && target.tier !== tier) continue;
-        ends.push({ key: `${item.id}-${tier}`, to: [endX, y + getTierShelfHeightFt(item, tier) + SEED_TRAY.heightFt * 0.8, z] });
-      }
+    if (hasCells(item) || isPlantPot(item)) {
+      const reach = hasCells(item) ? item.dimensions.length / 2 - 0.05 : 0;
+      ends.push({ key: item.id, to: [rx < x ? x - reach : x + reach, y + Math.min(item.dimensions.height, 0.9), z] });
     } else if (item.category === 'plant') {
       const potH = item.containerDimensions?.height ?? 0.5;
       ends.push({ key: item.id, to: [x, y + potH, z] });

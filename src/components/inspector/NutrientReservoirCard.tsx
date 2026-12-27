@@ -1,7 +1,8 @@
 import React from 'react';
 import { Droplets, FlaskConical, Thermometer } from 'lucide-react';
-import { EquipmentItem, PlantItem, ReservoirFeedTarget } from '../../types/sim';
-import { getRackTiers, hasSeedTrays } from '../../utils/growRacks';
+import { EquipmentItem, ReservoirFeedTarget } from '../../types/sim';
+import { hasCells, isPlantPot } from '../../utils/planters';
+import { getFill, INERT_MEDIA } from '../../utils/planting';
 import {
   adjustToTargets, DEFAULT_NUTRIENT_EC_PPM, DEFAULT_NUTRIENT_PH, describeFeedTargets, getNutrientCapacityL, getNutrientLevelL,
   isNutrientReservoirEmpty, LOW_ROOT_OXYGEN_PCT, mixFreshSolution, RESERVOIR_FED_SYSTEMS, topOffWithWater
@@ -27,20 +28,11 @@ export const NutrientReservoirCard: React.FC<ItemSectionProps & Pick<EquipmentLo
   const update = (patch: Partial<EquipmentItem>) => onUpdateItem({ ...eq, ...patch }, selectedParentTentId);
   const log = (title: string, message: string) => onLogJournalEntry?.({ title, message, type: 'action', category: 'care' });
 
-  // Feed lines: a rack's line can reach every shelf or chosen shelves; plants get their own line
-  const racks = locations.flatMap(l => l.items.filter(hasSeedTrays).map(rack => ({ rack, where: l.name })));
-  const plants = locations.flatMap(l => l.items
-    .filter((i): i is PlantItem => i.category === 'plant' && !i.rackSlot && !i.isHarvested)
-    .map(plant => ({ plant, where: l.name })));
+  // What a line can run to: a tray or bed (every plant in it), or one pot
+  const feedable = locations.flatMap(l => l.items
+    .filter(i => hasCells(i) || isPlantPot(i) || (i.category === 'plant' && !i.rackSlot && !i.isHarvested))
+    .map(item => ({ item, where: l.name })));
   const setTargets = (next: ReservoirFeedTarget[]) => update({ feedTargets: next });
-  const rackWhole = (rackId: string) => targets.some(t => t.id === rackId && t.tier === undefined);
-  const shelfFed = (rackId: string, tier: number) => rackWhole(rackId) || targets.some(t => t.id === rackId && t.tier === tier);
-  const toggleShelf = (rackId: string, tier: number, shelves: number) => {
-    const fed = Array.from({ length: shelves }, (_, i) => shelfFed(rackId, i) !== (i === tier));
-    const others = targets.filter(t => t.id !== rackId);
-    if (fed.every(Boolean)) setTargets([...others, { id: rackId }]);
-    else setTargets([...others, ...fed.flatMap((on, i) => (on ? [{ id: rackId, tier: i }] : []))]);
-  };
 
   const ecOk = (eq.nutrientEcPpm ?? 0) >= 400 && (eq.nutrientEcPpm ?? 0) <= 1800;
   const phOk = (eq.nutrientPh ?? 7) >= 5.5 && (eq.nutrientPh ?? 7) <= 6.5;
@@ -198,45 +190,23 @@ export const NutrientReservoirCard: React.FC<ItemSectionProps & Pick<EquipmentLo
           <span className="font-semibold">Feed Lines</span>
           <span className="text-[11px] font-mono text-sky-300">{describeFeedTargets(eq, roomItems)}</span>
         </div>
-        {racks.length === 0 && plants.length === 0 && (
-          <span className="text-[11px] text-zinc-500 block">Nothing in this room to connect: add a wire shelf with seed trays, or hydro plants.</span>
+        {feedable.length === 0 && (
+          <span className="text-[11px] text-zinc-500 block">Nothing in this room to connect: add a seed tray, pot or bed.</span>
         )}
-        {racks.map(({ rack, where }) => {
-          const shelves = getRackTiers(rack).length;
-          return (
-            <div key={rack.id} className="bg-zinc-950/70 rounded-lg p-2 space-y-1.5">
-              <label className="flex items-center gap-2 text-[11px] text-zinc-200 font-semibold">
-                <input type="checkbox" className="accent-sky-500" checked={rackWhole(rack.id)}
-                  onChange={e => setTargets([...targets.filter(t => t.id !== rack.id), ...(e.target.checked ? [{ id: rack.id }] : [])])} />
-                {rack.name}: every shelf <span className="font-normal text-zinc-500">({where})</span>
+        <div className="space-y-1 max-h-48 overflow-y-auto">
+          {feedable.map(({ item, where }) => {
+            const hydro = item.category === 'plant' ? !!item.systemType && RESERVOIR_FED_SYSTEMS.includes(item.systemType) : INERT_MEDIA.includes(getFill(item as EquipmentItem));
+            return (
+              <label key={item.id} className="flex items-center gap-2 text-[11px] text-zinc-300">
+                <input type="checkbox" className="accent-sky-500" checked={targets.some(t => t.id === item.id)}
+                  onChange={e => setTargets(e.target.checked ? [...targets, { id: item.id }] : targets.filter(t => t.id !== item.id))} />
+                {item.name}
+                {hydro && <span className="text-[10px] text-sky-400">hydro</span>}
+                <span className="text-[10px] text-zinc-500">· {where}</span>
               </label>
-              <div className="flex flex-wrap gap-1.5 pl-5">
-                {getRackTiers(rack).map((t, i) => t.trays > 0 && (
-                  <label key={i} className="flex items-center gap-1 text-[10px] text-zinc-400">
-                    <input type="checkbox" className="accent-sky-500" checked={shelfFed(rack.id, i)} onChange={() => toggleShelf(rack.id, i, shelves)} />
-                    Shelf {i + 1}
-                  </label>
-                ))}
-              </div>
-            </div>
-          );
-        })}
-        {plants.length > 0 && (
-          <div className="space-y-1 max-h-40 overflow-y-auto">
-            {plants.map(({ plant: p, where }) => {
-              const hydro = !!p.systemType && RESERVOIR_FED_SYSTEMS.includes(p.systemType);
-              return (
-                <label key={p.id} className="flex items-center gap-2 text-[11px] text-zinc-300">
-                  <input type="checkbox" className="accent-sky-500" checked={targets.some(t => t.id === p.id)}
-                    onChange={e => setTargets(e.target.checked ? [...targets, { id: p.id }] : targets.filter(t => t.id !== p.id))} />
-                  {p.name}
-                  <span className={`text-[10px] ${hydro ? 'text-sky-400' : 'text-zinc-500'}`}>{(p.systemType || 'soil_container').replace(/_/g, ' ')}</span>
-                  <span className="text-[10px] text-zinc-500">· {where}</span>
-                </label>
-              );
-            })}
-          </div>
-        )}
+            );
+          })}
+        </div>
       </div>
     </div>
   );

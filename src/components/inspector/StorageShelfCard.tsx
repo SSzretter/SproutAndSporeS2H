@@ -1,17 +1,14 @@
 import React from 'react';
-import { Layers, RotateCw } from 'lucide-react';
+import { Layers, RotateCw, Sprout } from 'lucide-react';
 import { describeLevel, getShelfChangeIssue, getShelfContents } from '../../utils/shelfPlacement';
 import { fitsInside, getShelfCount, shelfForTent } from '../../utils/shelves';
-import { hasSeedTrays } from '../../utils/growRacks';
-import { SeedTraysCard } from './SeedTraysCard';
 import { ShelfConfigFields } from './ShelfConfigFields';
 import type { ItemSectionProps, EquipmentLocals } from './types';
 
 export const StorageShelfCard: React.FC<ItemSectionProps & Pick<EquipmentLocals, 'eq'>> = props => {
-  const { room, currentTent, selectedParentTentId, onUpdateItem, onSelectItem, onSelectTent, eq } = props;
+  const { room, currentTent, selectedParentTentId, onUpdateItem, onSelectItem, onSelectTent, onOpenAddItem, eq } = props;
   const contents = getShelfContents(eq, room, currentTent);
   const count = getShelfCount(eq);
-  const trayed = hasSeedTrays(eq);
   const turned = { ...eq.dimensions, length: eq.dimensions.width, width: eq.dimensions.length };
   const turnIssue = contents.length > 0 ? 'Empty it before turning it' : fitsInside(turned, (currentTent ?? room).dimensions) ? undefined : "It doesn't fit turned";
   const button = 'px-2 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs flex items-center gap-1.5 disabled:opacity-40';
@@ -27,8 +24,8 @@ export const StorageShelfCard: React.FC<ItemSectionProps & Pick<EquipmentLocals,
             {currentTent && (
               <button
                 type="button"
-                disabled={contents.length > 0 || trayed}
-                title={contents.length > 0 || trayed ? 'Empty it first' : 'Posts to the roof, one shelf on the floor and one midway'}
+                disabled={contents.length > 0}
+                title={contents.length > 0 ? 'Empty it first' : 'Posts to the roof, one shelf on the floor and one midway'}
                 onClick={() => onUpdateItem(shelfForTent(eq, currentTent.dimensions), selectedParentTentId)}
                 className={button}
               >
@@ -53,9 +50,14 @@ export const StorageShelfCard: React.FC<ItemSectionProps & Pick<EquipmentLocals,
           issueFor={next => getShelfChangeIssue(eq, next, room, currentTent)}
         />
 
-        {(contents.length > 0 || !trayed) && (
+        {(
           <div className="space-y-1.5 text-xs border-t border-zinc-800 pt-3">
-            <span className="text-zinc-400">On this shelf</span>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-zinc-400">On this shelf</span>
+              <button type="button" onClick={() => onOpenAddItem(selectedParentTentId || undefined, eq.id)} className={button}>
+                <Sprout className="w-3 h-3 text-emerald-400" /> Add trays or pots
+              </button>
+            </div>
             {contents.length === 0 ? (
               <p className="text-zinc-500">Nothing yet. When placing something in the 3D view, point at a shelf.</p>
             ) : contents.map(c => (
@@ -72,7 +74,6 @@ export const StorageShelfCard: React.FC<ItemSectionProps & Pick<EquipmentLocals,
           </div>
         )}
       </div>
-      {trayed && <SeedTraysCard {...props} />}
     </>
   );
 };

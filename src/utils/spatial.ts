@@ -1,10 +1,7 @@
 import { Dimensions, Position3D, Item, Tent, Room, PlantItem, MushroomItem, EquipmentItem, PersonItem, PetItem } from '../types/sim';
 import { getAttachedPosition } from './equipmentLinks';
-import {
-  getInsertCellDimensions, getInsertCellVolumeGallons, getRackSlotPosition,
-  getRackTiers, hasSeedTrays, isRackedPlant, isValidRackSlot, rackSlotKey, TRAY_INSERTS
-} from './growRacks';
-import { fitsInside, getSolidSpans, isStorageShelf, migrateShelf, normalizeShelf } from './shelves';
+import { BED_HEIGHT_FT, getCellContainer, getSeedTrayDimensions, getInsertCellDimensions, getInsertCellVolumeGallons, getSlotPosition, hasCells, isRackedPlant, isSeedTray, isValidSlot, syncSeedTray } from './planters';
+import { fitsInside, getSolidSpans, isStorageShelf, getShelfHeightsIn, migrateShelf } from './shelves';
 import { isCeilingMountedProp, isWallMountedProp } from './outdoorProps';
 import { getNutrientCapacityL, getReservoirDimensions, isNutrientReservoir } from './nutrientReservoirs';
 
@@ -88,6 +85,12 @@ export function getDefaultItemDimensions(params: {
         return { length: 1.0, width: 0.4, height: 0.08, unit: 'ft' }; // 12" x 4" ceiling supply grille
       case 'nutrient_reservoir':
         return getReservoirDimensions(102); // 27 gal tote
+      case 'seed_tray':
+        return getSeedTrayDimensions({}, true);
+      case 'raised_bed':
+        return { length: 4, width: 4, height: BED_HEIGHT_FT, unit: 'ft' };
+      case 'plant_pot':
+        return getPlantContainerDimensions('fabric_pot', 5);
       case 'storage_shelf':
         return { length: 3, width: 2, height: 6, unit: 'ft' }; // 36" x 24" x 72"
       default:
@@ -129,7 +132,7 @@ export function getDefaultContainerVolumeGallons(containerType?: string): number
  * beds, trays and chambers as boxes.
  */
 export function getPlantContainerDimensions(containerType?: string, volumeGallons?: number): Dimensions {
-  // Rack cells and pots are sized by their insert (racked plants get theirs from syncRackedPlants)
+  // Tray cells and pots are sized by their insert (sown plants get theirs from syncRackedPlants)
   if (containerType === 'tray_cell') return getInsertCellDimensions('cells_72');
   if (containerType === 'tray_pot') return getInsertCellDimensions('pots_3_5in_18');
   const gallons = Math.max(0.25, volumeGallons || getDefaultContainerVolumeGallons(containerType));
@@ -230,8 +233,9 @@ export function syncItemGeometry<T extends Item>(source: T): T {
     return { ...synced, dimensions: computeMushroomDimensions(synced) } as T;
   }
   if (isStorageShelf(item)) {
-    return normalizeShelf(item) as T;
+    return { ...item, shelfHeightsIn: getShelfHeightsIn(item) } as T;
   }
+  if (isSeedTray(item)) return syncSeedTray(item) as T;
   if (isNutrientReservoir(item)) {
     return { ...item, dimensions: getReservoirDimensions(getNutrientCapacityL(item)) } as T;
   }
@@ -239,33 +243,27 @@ export function syncItemGeometry<T extends Item>(source: T): T {
 }
 
 /**
- * Keeps plants sown into seed trays on wire shelves in their cells: position, cell size, container type and
- * root volume all follow the rack's shelf and insert. A plant whose rack is gone, whose slot no
- * longer exists (shelf removed, insert changed) or that shares a slot with another plant is
- * unlinked and set down on the floor where it stood.
+ * Keeps plants sown into seed trays and beds in their cells: position, container and root volume all follow the
+ * planter. A plant whose planter is gone, whose cell no longer exists (other insert, smaller bed) or that shares a
+ * cell with another plant is unlinked and set down on the floor where it stood.
  */
 export function syncRackedPlants(items: Item[]): Item[] {
-  const racks = new Map(items.filter(hasSeedTrays).map(r => [r.id, r]));
-  if (racks.size === 0 && !items.some(isRackedPlant)) return items;
+  if (!items.some(isRackedPlant)) return items;
+  const planters = new Map(items.filter(hasCells).map(p => [p.id, p]));
+  const counts = new Map<string, number>();
+  for (const i of items) if (i.category === 'plant' && i.rackSlot) counts.set(i.rackSlot.rackId, (counts.get(i.rackSlot.rackId) ?? 0) + 1);
   const taken = new Set<string>();
   return items.map(item => {
     if (item.category !== 'plant' || !item.rackSlot) return item;
     const slot = item.rackSlot;
-    const rack = racks.get(slot.rackId);
-    const key = `${slot.rackId}|${rackSlotKey(slot)}`;
-    if (!rack || !isValidRackSlot(rack, slot) || taken.has(key)) {
+    const planter = planters.get(slot.rackId);
+    const key = `${slot.rackId}|${slot.cell}`;
+    if (!planter || !isValidSlot(planter, slot) || taken.has(key)) {
       const { rackSlot: _dropped, ...unlinked } = item;
       return { ...unlinked, position: unlinked.position ? { ...unlinked.position, z: 0 } : undefined } as PlantItem;
     }
     taken.add(key);
-    const insert = getRackTiers(rack)[slot.tier].insert;
-    const synced: PlantItem = {
-      ...item,
-      position: getRackSlotPosition(rack, slot),
-      containerType: TRAY_INSERTS[insert].kind === 'pot' ? 'tray_pot' : 'tray_cell',
-      containerVolumeGallons: getInsertCellVolumeGallons(insert),
-      containerDimensions: getInsertCellDimensions(insert)
-    };
+    const synced: PlantItem = { ...item, position: getSlotPosition(planter, slot.cell), ...getCellContainer(planter, counts.get(slot.rackId) ?? 1) };
     return { ...synced, dimensions: computePlantDimensions(synced) };
   });
 }
@@ -455,10 +453,10 @@ export function placeItemInFreeSpace<T extends Item>(item: T, room: Room, tent?:
   // A heat mat attached to something lives under / around it rather than in its own spot
   const attachedPos = getAttachedPosition(item, existing, tent);
   if (attachedPos) return { ...item, position: attachedPos };
-  // A plant sown into a rack tray sits in its cell (syncRackedPlants positions it)
+  // A plant sown into a tray or bed sits in its cell (syncRackedPlants positions it)
   if (isRackedPlant(item)) return item;
 
-  // Racked plants are inside their rack's box, which is already an obstacle
+  // Sown plants are inside their planter's box, which is already an obstacle
   const obstacles: OccupiedBox[] = existing
     .filter(other => other.id !== item.id && !isRackedPlant(other) && !getAttachedPosition(other, existing, tent))
     .map(itemBox)
@@ -613,7 +611,7 @@ export type PendingPlacement =
   | { kind: 'tent'; tent: Tent }
   | { kind: 'item'; item: Item; tentId: string | null }; // tentId: the tent it goes in, null = the room
 
-/** False for things whose spot is set by what they belong to: rack-grown plants and attached heat mats. */
+/** False for things whose spot is set by what they belong to: sown plants and attached heat mats. */
 export function canPlaceByHand(item: Item): boolean {
   return !isRackedPlant(item) && !(item.category === 'equipment' && !!item.attachedToId);
 }
