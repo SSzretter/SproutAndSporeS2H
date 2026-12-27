@@ -7,7 +7,7 @@ Built with three.js via `@react-three/fiber` + `@react-three/drei`. `GameWorld.t
 - All conversions go through `coords.ts` (`tentWorldOrigin`, `itemWorldPosition`, `isCeilingMounted`).
 
 **Models** are procedural primitives built from the real data, so true scale needs no extra mapping:
-- `PlantModel` from `containerDimensions`, `heightInches` / `canopyWidthInches` and stage;
+- `PlantModel` from `containerDimensions`, `heightInches` / `canopyWidthInches` and stage (a germinating seed is under the soil: no plant is drawn until the seedling stage);
 - `MushroomModel`, `EquipmentModel`, `CharacterModels`;
 - `PlanterModels` for seed trays, beds and empty pots (`PotModel` in `PlantModel` draws the pot itself; plants in a bed draw none);
 - `EnvironmentModels` for the room, tents and doorways;
@@ -98,7 +98,7 @@ The camera is `FollowCamera` (`FollowCamera.tsx`, tuning in `FOLLOW_CAM`), an ov
 - Stairs only go in indoor rooms. Placing one builds the floor it leads to (`connectStairs` in `houseGenerator.ts`): one open floor with the same footprint as the room the stairs are in, outside walls only, plus a linked return stair at the same spot. It reuses a floor already joined by stairs or with a matching footprint, never another building on that level. Stairs with no floor yet (older saves, dashboard) build it on first use. Removing stairs removes both ends and keeps the floor. Floors off the ground skip yard prop seeding.
 - A tent or item added from the 3D view isn't created until a spot is clicked: `App` holds it as `pendingPlacement`, and `MousePlacer` (`GameScene.tsx`) draws a ghost under the pointer, red where `getTentPlacementIssue` / `getItemPlacementIssue` (`spatial.ts`) find something in the way. Items stay in the tent or room chosen in the dialog and keep their usual height (lights hang). Q turns a tent, Esc or right-click cancels, and Auto-place falls back to `placeItemInFreeSpace`. Q also turns shelves, trays and beds. Plants (they go into a container) and attached heat mats (`canPlaceByHand`) skip this, and the dashboard still auto-places.
 - With the build tool, clicking a tray, bed or empty pot opens the plant form for it. Clicks and hover pass through a wire shelf to what stands on it.
-- Wire shelves: placing and middle-dragging go through `resolveAim` (`shelfPlacement.ts`), which puts things on the shelf the pointer ray meets, else the floor. With something on a shelf selected, the wheel steps between levels it fits (Shift + wheel is the free height).
+- Wire shelves: placing and middle-dragging go through `resolveAim` (`shelfPlacement.ts`), which puts things on the shelf the pointer ray meets, else the floor. F (or the banner button) while placing skips the shelves: straight to the floor or tent bottom. With something on a shelf selected, the wheel steps between levels it fits and the floor under a raised unit (Shift + wheel is the free height).
 - The house exterior (`HouseShellExterior`) is only a perimeter foundation band and a fading roof around the room's own walls: no separate siding and no slab over the floor.
 - Held movement keys live in `keysPressedRef` (the key effect re-runs every sim tick). The step function (`moveStepRef`) runs from `PlayerAvatar`'s frame callback, once per rendered frame, scaled by real elapsed time: walk ~4.3 ft/s, Shift run ~13 ft/s.
 

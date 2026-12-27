@@ -117,7 +117,8 @@ Room temperature, RH and CO2 are stored unrounded, because per-minute changes ar
 - A shelf on the floor blocks nothing: things standing where one is placed are lifted onto it (`settleOnFloorShelves`).
 - Nothing links to a shelf: an item or tent is on one when its base is at a shelf surface inside the footprint (`getShelfUnder`, `getShelfContents`). Grow lights hang under the shelf above.
 - Every handler that edits or removes an item runs `carryShelfContents(prevRoom, nextRoom)`, before `syncRoomRacks`, so contents follow the unit or go to the floor.
-- Overlap checks see a unit as thin plates (`getSolidSpans`), so things fit between shelves; auto-placing still avoids its whole box.
+- Overlap checks see a unit as thin plates (`getSolidSpans`), so things fit between shelves; auto-placing on a room floor still avoids its whole box (in a tent only the plates).
+- The bottom of a tent must always be usable, whatever shelves are in it: `findFloorSpot` finds a place there, on a floor-level shelf or under a raised one.
 
 **Containers** (`planters.ts`, `planting.ts`): plants grow only in containers, which are equipment items.
 - `seed_tray` (`trayInsert`, `dome`, `mistedAt`) and `raised_bed` (one spot per sq ft; `containerType` `in_ground_earth` makes it a dug plot) hold many plants. Each is a `PlantItem` with `rackSlot: { rackId, cell }`; `syncRackedPlants` derives its position, container and root volume (a bed's soil is shared by its plants).

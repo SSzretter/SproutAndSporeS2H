@@ -69,6 +69,7 @@ interface GameSceneProps {
   buildPreview?: BuildPreview | null;
   /** A new tent or item being placed with the mouse: its ghost follows the pointer and takes every click. */
   placing?: PendingPlacement | null;
+  placeOnFloor?: boolean; // ignore shelves the pointer meets
   /** `pos` is in the saved form: a tent's corner, or an item's centre within its room or tent. */
   onPlace?: (pos: Position3D, issue: string | null) => void;
   floatingTexts: FloatingText[];
@@ -110,7 +111,7 @@ function localRay(ray: THREE.Ray, [ox, oy, oz]: Vec3): { origin: Vec3; dir: Vec3
  * Ghost of a tent or item being placed. An invisible catcher is always the nearest thing under the pointer,
  * so the ghost follows the mouse over tents, gear and walls, and a click never selects what's behind it.
  */
-function MousePlacer({ placing, room, onPlace }: { placing: PendingPlacement; room: Room; onPlace: (pos: Position3D, issue: string | null) => void }) {
+function MousePlacer({ placing, room, floorOnly, onPlace }: { placing: PendingPlacement; room: Room; floorOnly?: boolean; onPlace: (pos: Position3D, issue: string | null) => void }) {
   const eventRaycaster = useThree(s => s.raycaster);
   const meshRef = useRef<THREE.Mesh>(null);
   const subject = placing.kind === 'tent' ? placing.tent : placing.item;
@@ -126,7 +127,7 @@ function MousePlacer({ placing, room, onPlace }: { placing: PendingPlacement; ro
     return placing.kind === 'tent' ? { x: p.x + dims.length / 2, z: p.y + dims.width / 2, ray: null } : { x: ox + p.x, z: oz + p.y, ray: null };
   });
   const resolve = ({ x, z, ray }: typeof aim) =>
-    resolveAim(placementThing(placing), ray && localRay(ray, [ox, floorY, oz]), { x: x - ox, y: z - oz }, room, hostTent);
+    resolveAim(placementThing(placing), ray && localRay(ray, [ox, floorY, oz]), { x: x - ox, y: z - oz }, room, hostTent, 0.25, floorOnly);
   const { pos, issue, level } = resolve(aim);
 
   const raycast = useCallback((raycaster: THREE.Raycaster, hits: THREE.Intersection[]) => {
@@ -1017,12 +1018,13 @@ function buildWorldLabels(
   const lightAt = createRoomPlantLight(room, simTime);
   const addBadges = (items: Item[], tent?: Tent) => {
     // Plants in a tray or bed share its badge (a tray can hold hundreds of them)
-    const rackTallies = new Map<string, { ready: number; issues: Map<string, number>; critical: boolean }>();
+    const rackTallies = new Map<string, { ready: number; sprouted: boolean; issues: Map<string, number>; critical: boolean }>();
     for (const item of items) {
       if (item.category !== 'plant' && item.category !== 'mushroom') continue;
       if (item.category === 'plant' && item.rackSlot) {
-        const tally = rackTallies.get(item.rackSlot.rackId) ?? { ready: 0, issues: new Map<string, number>(), critical: false };
+        const tally = rackTallies.get(item.rackSlot.rackId) ?? { ready: 0, sprouted: false, issues: new Map<string, number>(), critical: false };
         if (isCropHarvestReady(item)) tally.ready++;
+        if (item.stage !== 'germination') tally.sprouted = true;
         const issues = getCropIssues(item, (tent ?? room).climate, items, roomItems, tent ? undefined : lightAt(item));
         if (issues.length > 0) {
           const text = issueBadgeText(issues[0]);
@@ -1060,7 +1062,7 @@ function buildWorldLabels(
         labels.push({
           id: `issue-${rackId}`,
           position: [x, tally.ready > 0 ? top + 0.9 : top, z],
-          text: `${tally.critical ? '⛔' : '⚠'} ${text} · ${affected} plant${affected === 1 ? '' : 's'}`,
+          text: `${tally.critical ? '⛔' : '⚠'} ${text} · ${affected} ${tally.sprouted ? 'plant' : 'seed'}${affected === 1 ? '' : 's'}`,
           variant: tally.critical ? 'issueCritical' : 'issueWarning'
         });
       }
@@ -1243,6 +1245,7 @@ function SceneContent(props: GameSceneProps & { labels: WorldLabel[]; labelRegis
           key={props.placing.kind === 'tent' ? props.placing.tent.id : props.placing.item.id}
           placing={props.placing}
           room={room}
+          floorOnly={props.placeOnFloor}
           onPlace={props.onPlace}
         />
       )}

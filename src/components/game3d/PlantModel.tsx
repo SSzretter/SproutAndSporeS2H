@@ -108,39 +108,34 @@ function Stem({ heightFt, radius = 0.03 }: { heightFt: number; radius?: number }
   );
 }
 
-function Sprout({ plant, heightFt }: FoliageProps) {
+function Cutting({ plant, heightFt }: FoliageProps) {
   const h = Math.max(0.03, heightFt);
-  if (plant.stage === 'rooting') {
-    // Cutting under a clear humidity dome
-    return (
-      <group>
-        <Stem heightFt={h} radius={0.02} />
-        {[0, 1, 2].map(i => (
-          <mesh key={i} position={[Math.cos(i * 2.1) * 0.06, h * 0.8, Math.sin(i * 2.1) * 0.06]} scale={[0.09, 0.02, 0.05]}>
-            <sphereGeometry args={[1, 8, 6]} />
-            <meshStandardMaterial color={healthTint('#3f9a3a', plant.health)} />
-          </mesh>
-        ))}
-        <mesh position={[0, 0, 0]}>
-          <sphereGeometry args={[Math.max(0.2, h * 0.9), 16, 8, 0, Math.PI * 2, 0, Math.PI / 2]} />
-          <meshStandardMaterial color="#dbeafe" transparent opacity={0.22} roughness={0.1} />
-        </mesh>
-      </group>
-    );
-  }
-  // Germinating seed: hooked shoot with two cotyledons
+  // Cutting under a clear humidity dome
   return (
     <group>
-      <Stem heightFt={h} radius={0.012} />
-      <mesh position={[-0.025, h, 0]} scale={[0.03, 0.01, 0.02]}>
-        <sphereGeometry args={[1, 8, 6]} />
-        <meshStandardMaterial color="#84cc16" />
-      </mesh>
-      <mesh position={[0.025, h, 0]} scale={[0.03, 0.01, 0.02]}>
-        <sphereGeometry args={[1, 8, 6]} />
-        <meshStandardMaterial color="#84cc16" />
+      <Stem heightFt={h} radius={0.02} />
+      {[0, 1, 2].map(i => (
+        <mesh key={i} position={[Math.cos(i * 2.1) * 0.06, h * 0.8, Math.sin(i * 2.1) * 0.06]} scale={[0.09, 0.02, 0.05]}>
+          <sphereGeometry args={[1, 8, 6]} />
+          <meshStandardMaterial color={healthTint('#3f9a3a', plant.health)} />
+        </mesh>
+      ))}
+      <mesh position={[0, 0, 0]}>
+        <sphereGeometry args={[Math.max(0.2, h * 0.9), 16, 8, 0, Math.PI * 2, 0, Math.PI / 2]} />
+        <meshStandardMaterial color="#dbeafe" transparent opacity={0.22} roughness={0.1} />
       </mesh>
     </group>
+  );
+}
+
+/** A seed that hasn't sprouted is under the soil: only the patch it was sown in shows, and not even that in a small tray cell. */
+function SownSeed({ plant }: { plant: PlantItem }) {
+  if (plant.containerType?.startsWith('tray_')) return null;
+  return (
+    <mesh position={[0, 0.03, 0]} scale={[0.12, 0.03, 0.12]}>
+      <sphereGeometry args={[1, 12, 6, 0, Math.PI * 2, 0, Math.PI / 2]} />
+      <meshStandardMaterial color={moistureSoilColor(Math.min(100, plant.soilMoisture + 25))} roughness={1} />
+    </mesh>
   );
 }
 
@@ -363,7 +358,9 @@ function LSystemFoliage({ plant, heightFt, canopyRadiusFt }: FoliageProps) {
 
 export function PlantModel({ plant }: { plant: PlantItem }) {
   const pot = plant.containerDimensions || getPlantContainerDimensions(plant.containerType, plant.containerVolumeGallons);
-  const soilY = Math.max(0.05, pot.height) * 0.94;
+  const inBed = !!plant.rackSlot && !plant.containerType?.startsWith('tray_');
+  // Soil comes to a pot's rim, and just below a bed's
+  const soilY = Math.max(0.05, pot.height) * (inBed ? 0.94 : 1);
   const heightFt = Math.max(0.03, plant.heightInches / 12);
   const canopyRadiusFt = Math.max(0.03, plant.canopyWidthInches / 24);
   const swayRef = useRef<THREE.Group>(null);
@@ -377,14 +374,14 @@ export function PlantModel({ plant }: { plant: PlantItem }) {
   });
 
   const props: FoliageProps = { plant, heightFt, canopyRadiusFt };
-  const isSprout = plant.stage === 'germination' || plant.stage === 'rooting';
 
   return (
     <group>
       {/* A bed draws its own soil */}
-      {!(plant.rackSlot && !plant.containerType?.startsWith('tray_')) && <PotModel size={pot} type={plant.containerType} soil={moistureSoilColor(plant.soilMoisture)} />}
+      {!inBed && <PotModel size={pot} type={plant.containerType} soil={moistureSoilColor(plant.soilMoisture)} />}
       <group ref={swayRef} position={[0, soilY, 0]}>
-        {isSprout ? <Sprout {...props} />
+        {plant.stage === 'germination' ? <SownSeed plant={plant} />
+          : plant.stage === 'rooting' ? <Cutting {...props} />
           : <LSystemFoliage {...props} />}
       </group>
     </group>

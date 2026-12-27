@@ -39,7 +39,7 @@ interface CropGrowth3DViewerProps {
 }
 
 const PLANT_STAGE_DESCRIPTIONS: Record<PlantStage, string> = {
-  germination: 'Radicle cracks taproot downward while hypocotyl loop pushes upward through the substrate.',
+  germination: 'Under the soil, the seed swells and pushes its first root down. Nothing shows until it sprouts.',
   rooting: 'Adventitious root primordia strike into aerated clone medium under high humidity.',
   seedling: 'First pair of true serrated leaves unfold above embryonic cotyledon leaves.',
   mature_seedling: 'Root network anchors deeply; internodal spacing establishes main stem architecture.',

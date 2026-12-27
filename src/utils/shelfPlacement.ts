@@ -50,6 +50,9 @@ const shelvesIn = (room: Room, tent?: Tent): EquipmentItem[] =>
 
 export const hasShelves = (room: Room, tent?: Tent): boolean => shelvesIn(room, tent).length > 0;
 
+/** Its lowest shelf lies on the floor, so that shelf is the floor there. */
+const isFloorShelf = (shelf: EquipmentItem) => getShelfSurfacesFt(shelf)[0] <= 0.13;
+
 const overShelf = (shelf: EquipmentItem, x: number, y: number) =>
   Math.abs(x - shelf.position!.x) <= shelf.dimensions.length / 2 + FIT_EPS && Math.abs(y - shelf.position!.y) <= shelf.dimensions.width / 2 + FIT_EPS;
 
@@ -172,10 +175,11 @@ function pickLevel(ray: Ray, shelves: EquipmentItem[]): { shelf: EquipmentItem; 
 
 /**
  * Where something being placed or dragged goes for a pointer ray (container feet): onto the shelf it points at,
- * else the floor at `floor`. `step` is the snap in feet (0 = free).
+ * else the floor at `floor`. `step` is the snap in feet (0 = free). `floorOnly` ignores shelves in the way: straight
+ * to the floor or tent bottom, or a shelf lying on it.
  */
-export function resolveAim(t: Thing, ray: Ray | null, floor: { x: number; y: number }, room: Room, tent?: Tent, step = 0.25): { pos: Position3D; issue: string | null; level: number } {
-  if (ray && canGoOnShelf(t)) {
+export function resolveAim(t: Thing, ray: Ray | null, floor: { x: number; y: number }, room: Room, tent?: Tent, step = 0.25, floorOnly = false): { pos: Position3D; issue: string | null; level: number } {
+  if (ray && !floorOnly && canGoOnShelf(t)) {
     const hit = pickLevel(ray, shelvesIn(room, tent));
     if (hit) return { ...spotOnShelf(t, hit.shelf, hit.level, hit.x, hit.y, room, tent, step), level: hit.level };
   }
@@ -184,20 +188,31 @@ export function resolveAim(t: Thing, ray: Ray | null, floor: { x: number; y: num
     return { pos, issue: getTentPlacementIssue(room, t.tent.dimensions, pos, t.tent.id), level: -1 };
   }
   const pos = snapItemPlacement(t.item, (tent ?? room).dimensions, floor.x, floor.y);
+  const low = floorOnly && pos.z < 0.05 && canGoOnShelf(t) ? shelvesIn(room, tent).find(s => isFloorShelf(s) && overShelf(s, pos.x, pos.y)) : undefined;
+  if (low) {
+    const spot = spotOnShelf(t, low, 0, pos.x, pos.y, room, tent, step);
+    if (!spot.issue) return { ...spot, level: 0 };
+  }
   return { pos, issue: getItemPlacementIssue(t.item, pos, room, tent), level: -1 };
 }
 
 export const placementThing = (p: PendingPlacement): Thing => (p.kind === 'tent' ? { kind: 'tent', tent: p.tent } : { kind: 'item', item: p.item });
 
-/** The next level up or down that a thing fits on, straight above or below. Null when no shelf is there. */
+/** The next level up or down that a thing fits on, the floor under a raised unit included. Null when no shelf is there. */
 export function stepShelfLevel(t: Thing, dir: 1 | -1, room: Room, tent?: Tent): { pos: Position3D | null } | null {
   const c = thingCentre(t, room);
-  const under = c && canGoOnShelf(t) ? getShelfUnder(t, room, tent) : null;
-  if (!c || !under) return null;
+  if (!c || !canGoOnShelf(t)) return null;
+  const over = t.kind === 'item' && c.z < 0.05 ? shelvesIn(room, tent).find(s => !isFloorShelf(s) && overShelf(s, c.x, c.y)) : undefined;
+  const under = getShelfUnder(t, room, tent) ?? (over && { shelf: over, level: -1 });
+  if (!under) return null;
   const last = getShelfSurfacesFt(under.shelf).length - 1;
   for (let level = under.level + dir; level >= 0 && level <= last; level += dir) {
     const spot = spotOnShelf(t, under.shelf, level, c.x, c.y, room, tent, 0);
     if (!spot.issue) return { pos: spot.pos };
+  }
+  if (dir < 0 && under.level >= 0 && t.kind === 'item' && !isFloorShelf(under.shelf)) {
+    const pos = { ...c, z: 0 };
+    if (!getItemPlacementIssue(t.item, pos, room, tent)) return { pos };
   }
   return { pos: null };
 }
@@ -237,13 +252,42 @@ export function findShelfSpot(t: Thing, shelf: EquipmentItem, level: number, roo
   return best ? { pos: best.pos, issue: null } : { pos: null, issue: issue ?? 'No free space' };
 }
 
+/** A free spot on the floor or the bottom of a tent, under raised shelves too, or null when it's full. */
+export function findFloorSpot(item: Item, room: Room, tent?: Tent): Position3D | null {
+  const free = (pos: Position3D) => !getItemPlacementIssue(item, pos, room, tent);
+  if (tent) {
+    const { length: L, width: W } = tent.dimensions;
+    const d = item.dimensions;
+    const t: Thing = { kind: 'item', item };
+    for (const shelf of canGoOnShelf(t) ? shelvesIn(room, tent).filter(isFloorShelf) : []) {
+      const { pos } = findShelfSpot(t, shelf, 0, room, tent);
+      if (pos) return pos;
+    }
+    if (isPlanter(item)) {
+      const packed = packedSpots(d, tent.dimensions, L / 2, W / 2).map(([x, y]) => ({ x: round2(x), y: round2(y), z: 0 })).find(free);
+      if (packed) return packed;
+    }
+    const axis = (size: number, max: number) => {
+      if (size >= max) return [max / 2];
+      const out = [max - size / 2];
+      for (let v = size / 2; v < max - size / 2; v += 0.25) out.push(v);
+      return out;
+    };
+    const from = item.position ?? { x: L / 2, y: W / 2 };
+    const spots = axis(d.length, L).flatMap(x => axis(d.width, W).map(y => ({ x: round2(x), y: round2(y), z: 0 })));
+    return spots.sort((a, b) => Math.hypot(a.x - from.x, a.y - from.y) - Math.hypot(b.x - from.x, b.y - from.y)).find(free) ?? null;
+  }
+  const spot = placeItemInFreeSpace({ ...item, position: { x: 1, y: 1, ...item.position, z: 0 } } as Item, room).position!;
+  return free(spot) ? spot : null;
+}
+
 /**
  * Finds room for `count` copies of a new planter, on a shelf level or (without one) the floor, a tent's floor-level
  * shelf included. Returns the ones that fit, placed; trays are turned the way most of them fit.
  */
 export function placePlanters(item: EquipmentItem, count: number, room: Room, tent?: Tent, on?: { shelfId: string; level: number } | null): EquipmentItem[] {
   const shelf = on ? shelvesIn(room, tent).find(s => s.id === on.shelfId)
-    : tent ? shelvesIn(room, tent).find(s => getShelfSurfacesFt(s)[0] <= 0.13) : undefined;
+    : tent ? shelvesIn(room, tent).find(isFloorShelf) : undefined;
   const level = on?.level ?? 0;
   const surface = (shelf ?? tent)?.dimensions;
   const base = isSeedTray(item) && surface ? { ...item, dimensions: getSeedTrayDimensions(item, !getTrayGrid(surface).sideBySide) } : item;
@@ -252,20 +296,9 @@ export function placePlanters(item: EquipmentItem, count: number, room: Room, te
   for (let n = 0; n < count; n++) {
     const now = withPlaced();
     const next: EquipmentItem = { ...base, id: count > 1 ? `${item.id}-${n + 1}` : item.id };
-    let position: Position3D | null = null;
-    if (shelf) {
-      position = findShelfSpot({ kind: 'item', item: next }, shelf, level, now.room, now.tent).pos;
-    } else if (tent) {
-      const { length, width } = tent.dimensions;
-      const free = packedSpots(next.dimensions, tent.dimensions, length / 2, width / 2)
-        .map(([x, y]) => ({ x: round2(x), y: round2(y), z: 0 }))
-        .find(pos => !getItemPlacementIssue(next, pos, now.room, now.tent));
-      position = free ?? null;
-    }
-    if (!position && !on) {
-      const spot = placeItemInFreeSpace({ ...next, position: next.position && { ...next.position, z: 0 } }, now.room, now.tent).position!;
-      if (!getItemPlacementIssue(next, spot, now.room, now.tent)) position = spot;
-    }
+    const position = on
+      ? shelf ? findShelfSpot({ kind: 'item', item: next }, shelf, level, now.room, now.tent).pos : null
+      : findFloorSpot(next, now.room, now.tent);
     if (!position) break;
     placed.push({ ...next, position });
   }
@@ -323,6 +356,8 @@ function setTentDown(tent: Tent, room: Room): Position3D {
 /** A free floor spot for something coming off a shelf, nearest where it was. */
 export function getFloorSpot(t: Thing, room: Room, tent?: Tent): Position3D {
   if (t.kind === 'tent') return setTentDown(t.tent, room);
+  const free = findFloorSpot(t.item, room, tent);
+  if (free) return free;
   return placeItemInFreeSpace({ ...t.item, position: { x: 1, y: 1, ...t.item.position, z: 0 } } as Item, room, tent).position!;
 }
 

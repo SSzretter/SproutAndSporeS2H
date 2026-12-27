@@ -137,7 +137,8 @@ export const ItemPanel: React.FC<ItemSectionProps> = (props) => {
                 <div className="text-[10px] font-mono text-zinc-400">
                   Overall with {currentItem.category === 'plant' ? 'canopy' : 'fruit bodies'}: {currentItem.dimensions.length}′ × {currentItem.dimensions.width}′ × {currentItem.dimensions.height}′
                   {currentItem.category === 'plant' && (
-                    <> · plant {currentItem.heightInches.toFixed(0)}″ tall, {currentItem.canopyWidthInches.toFixed(0)}″ canopy</>
+                    currentItem.stage === 'germination' ? <> · seed, not sprouted yet</>
+                      : <> · plant {currentItem.heightInches.toFixed(0)}″ tall, {currentItem.canopyWidthInches.toFixed(0)}″ canopy</>
                   )}
                 </div>
               )}

@@ -1,6 +1,6 @@
 import React from 'react';
 import { Position3D, Room, Tent } from '../../types/sim';
-import { canGoOnShelf, findShelfSpot, getFloorSpot, getShelfChoices, getShelfUnder } from '../../utils/shelfPlacement';
+import { canGoOnShelf, findFloorSpot, findShelfSpot, getFloorSpot, getShelfChoices, getShelfUnder } from '../../utils/shelfPlacement';
 
 /** Picks the floor or a wire shelf level for an item or tent. Hidden when the room or tent has no wire shelves. */
 export const StandsOnSelect: React.FC<{
@@ -14,6 +14,7 @@ export const StandsOnSelect: React.FC<{
   const under = getShelfUnder(thing, room, tent);
   const position = thing.kind === 'tent' ? thing.tent.position : thing.item.position;
   const current = under ? `${under.shelf.id}|${under.level}` : (position?.z ?? 0) > 0.05 ? 'raised' : 'floor';
+  const floorFull = current !== 'floor' && thing.kind === 'item' && !findFloorSpot(thing.item, room, tent);
 
   return (
     <label className="flex items-center gap-2 text-xs">
@@ -28,7 +29,7 @@ export const StandsOnSelect: React.FC<{
         }}
         className="flex-1 min-w-0 bg-zinc-900 border border-zinc-700 focus:border-emerald-500 rounded-lg px-2 py-1 text-zinc-200"
       >
-        <option value="floor">The floor</option>
+        <option value="floor" disabled={floorFull}>{tent ? 'The bottom of the tent' : 'The floor'}{floorFull ? ' (no space)' : ''}</option>
         {current === 'raised' && <option value="raised">Hanging / raised</option>}
         {choices.map(c => {
           const key = `${c.shelf.id}|${c.level}`;

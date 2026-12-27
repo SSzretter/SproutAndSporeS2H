@@ -39,7 +39,7 @@ export const PlanterForm: React.FC<{
   const [wantedBed, setBedSize] = useState(1);
   const [fill, setFill] = useState<GrowingMedium | null>(null);
   const [count, setCount] = useState(1);
-  const [spot, setSpot] = useState<string | null>(null); // 'shelfId|level', '' = floor, null = not chosen yet
+  const [spot, setSpot] = useState<string | null>(null); // 'shelfId|level', 'floor', '' = pick with the mouse, null = not chosen yet
 
   const tent = tentId ? room.tents.find(t => t.id === tentId) : undefined;
   const outdoors = !tent && (room.environmentType === 'outdoor_garden' || room.environmentType === 'greenhouse');
@@ -88,7 +88,7 @@ export const PlanterForm: React.FC<{
   // Opened from a shelf: its lowest level with space
   const wanted = spot ?? (shelfId ? shelves.map(c => `${c.shelf.id}|${c.level}`).find(k => k.startsWith(`${shelfId}|`) && placePlanters(draft, 1, room, tent, parseSpot(k)).length > 0) ?? '' : '');
   const on = shelves.some(c => `${c.shelf.id}|${c.level}` === wanted) ? parseSpot(wanted) : null;
-  const byHand = !on && count === 1;
+  const byHand = !on && count === 1 && wanted !== 'floor';
   const placed = tooBig || byHand ? [] : placePlanters(draft, count, room, tent, on);
 
   const add = () => {
@@ -171,8 +171,9 @@ export const PlanterForm: React.FC<{
         {shelves.length > 0 && (
           <div>
             <label htmlFor="planter-spot" className={heading}>Stands on</label>
-            <select id="planter-spot" value={on ? wanted : ''} onChange={e => setSpot(e.target.value)} className={field}>
-              <option value="">{count === 1 ? 'Any free spot' : tent ? 'The bottom of the tent' : 'The floor'}</option>
+            <select id="planter-spot" value={on ? wanted : byHand ? '' : 'floor'} onChange={e => setSpot(e.target.value)} className={field}>
+              {count === 1 && <option value="">Any free spot</option>}
+              <option value="floor">{tent ? 'The bottom of the tent' : 'The floor'}</option>
               {shelves.map(c => {
                 const key = `${c.shelf.id}|${c.level}`;
                 const full = !tooBig && placePlanters(draft, 1, room, tent, parseSpot(key)).length === 0;

@@ -459,7 +459,10 @@ export function placeItemInFreeSpace<T extends Item>(item: T, room: Room, tent?:
   // Sown plants are inside their planter's box, which is already an obstacle
   const obstacles: OccupiedBox[] = existing
     .filter(other => other.id !== item.id && !isRackedPlant(other) && !getAttachedPosition(other, existing, tent))
-    .map(itemBox)
+    .flatMap(other => tent && isStorageShelf(other) && other.position
+      // In a tent a shelf unit covers most of the bottom, so only its shelves are in the way, not the space between them
+      ? getSolidSpans(other, other.position.z || 0).map(([lo, hi]) => ({ x: other.position!.x, y: other.position!.y, z: lo, length: other.dimensions.length, width: other.dimensions.width, height: hi - lo }))
+      : [itemBox(other)])
     .filter((box): box is OccupiedBox => box !== null);
   if (!tent) {
     // Tents are solid obstacles for anything placed on the room floor (position = back-left corner)

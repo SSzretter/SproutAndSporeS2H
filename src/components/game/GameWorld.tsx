@@ -611,6 +611,7 @@ export const GameWorld: React.FC<GameWorldProps> = ({
 
   // Placing a new tent or item with the mouse: Q turns a tent, shelf, tray or bed, Esc or right-click cancels
   const [tentTurned, setTentTurned] = useState(false);
+  const [placeOnFloor, setPlaceOnFloor] = useState(false); // F: past the shelves, onto the floor or tent bottom
   const canTurn = (item: Item) => isStorageShelf(item) || hasCells(item);
   const placing: PendingPlacement | null = !pendingPlacement ? null
     : pendingPlacement.kind === 'tent' && tentTurned ? {
@@ -630,12 +631,14 @@ export const GameWorld: React.FC<GameWorldProps> = ({
     : pendingPlacement;
   const placingSubject = !placing ? null : placing.kind === 'tent' ? placing.tent : placing.item;
   const placingHost = placing?.kind === 'item' && placing.tentId ? currentRoom.tents.find(t => t.id === placing.tentId) : undefined;
+  const placingNearShelves = !!placing && !(placing.kind === 'item' && isStorageShelf(placing.item)) && hasShelves(currentRoom, placingHost);
   const placingId = placingSubject?.id;
   const cancelPendingRef = useRef(onCancelPending);
   cancelPendingRef.current = onCancelPending;
   useEffect(() => {
     if (!placingId) return;
     setTentTurned(false);
+    setPlaceOnFloor(false);
     setHoverTarget(null);
     setSelection(null);
     // Capture phase: these keys mean something else in the main key handler
@@ -643,6 +646,7 @@ export const GameWorld: React.FC<GameWorldProps> = ({
       if (['INPUT', 'TEXTAREA', 'SELECT'].includes((e.target as HTMLElement).tagName)) return;
       if (e.key === 'Escape') cancelPendingRef.current?.();
       else if (e.key.toLowerCase() === 'q') setTentTurned(prev => !prev);
+      else if (e.key.toLowerCase() === 'f') setPlaceOnFloor(prev => !prev);
       else return;
       e.stopImmediatePropagation();
     };
@@ -2496,6 +2500,7 @@ export const GameWorld: React.FC<GameWorldProps> = ({
           selectedTarget={selectedTarget}
           buildPreview={buildPreview}
           placing={placing}
+          placeOnFloor={placeOnFloor && placingNearShelves}
           onPlace={handlePlace}
           floatingTexts={floatingTexts}
           playerRef={playerRef}
@@ -2528,9 +2533,20 @@ export const GameWorld: React.FC<GameWorldProps> = ({
               {placing.kind === 'tent'
                 ? ` (${placingSubject.dimensions.length}′ × ${placingSubject.dimensions.width}′) · Click to place · Q: turn`
                 : ` in ${placingHost ? placingHost.name : currentRoom.name} · Click to place${placing.kind === 'item' && canTurn(placing.item) ? ' · Q: turn' : ''}`}
-              {!(placing.kind === 'item' && isStorageShelf(placing.item)) && hasShelves(currentRoom, placingHost) && ' · Point at a shelf to put it there'}
+              {placingNearShelves && !placeOnFloor && ' · Point at a shelf to put it there'}
               {' · Esc / right-click: cancel'}
             </span>
+            {placingNearShelves && (
+              <button
+                type="button"
+                aria-pressed={placeOnFloor}
+                onClick={() => { soundEffects.playClick(); setPlaceOnFloor(prev => !prev); }}
+                className={`px-2 py-1 rounded-lg font-semibold whitespace-nowrap ${placeOnFloor ? 'bg-emerald-600 hover:bg-emerald-500 text-white' : 'bg-zinc-800 hover:bg-zinc-700 text-zinc-300'}`}
+                title="Ignore the shelves and put it underneath them"
+              >
+                {placingHost ? 'Tent bottom' : 'Floor'} (F)
+              </button>
+            )}
             {placing.kind === 'item' && (
               <button
                 type="button"
