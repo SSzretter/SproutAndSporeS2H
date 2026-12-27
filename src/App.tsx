@@ -18,6 +18,8 @@ import {
 import { loadSimulation, saveSimulation, resetSimulation, importSimulationJson, getLocalSavedMeta, normalizeSimulationState, createDefaultSimulationState } from './utils/storage';
 import { simulateEnvironmentTick } from './utils/physics';
 import { simulateNpcRoomTick } from './utils/npcWorker';
+import { carryShelfContents } from './utils/shelfPlacement';
+import { isStorageShelf } from './utils/shelves';
 import { PendingPlacement, canPlaceByHand, syncItemGeometry, placeItemInFreeSpace, syncRoomRacks, placeNewRoomContents, clampItemPosition } from './utils/spatial';
 import { isGrowRack } from './utils/growRacks';
 import { migrateEquipmentLinks } from './utils/equipmentLinks';
@@ -956,8 +958,8 @@ export default function App() {
 
       // A rack's size follows its shelves, so keep it inside its walls when that changes
       const fitToContainer = (container: Dimensions): Item =>
-        isGrowRack(updatedItem) && updatedItem.position
-          ? { ...updatedItem, position: clampItemPosition(updatedItem.position, updatedItem.dimensions, container) }
+        (isGrowRack(updatedItem) || isStorageShelf(updatedItem)) && updatedItem.position
+          ? { ...updatedItem, position: clampItemPosition({ ...updatedItem.position, ...(isStorageShelf(updatedItem) && { z: 0 }) }, updatedItem.dimensions, container) }
           : updatedItem;
 
       const updatedRooms = currentRooms.map(rm => {
@@ -984,7 +986,7 @@ export default function App() {
             items: rm.items.map(i => i.id === fitted.id ? fitted : i)
           };
         }
-      }).map(rm => (rm.id === targetRoomId ? syncRoomRacks(rm) : rm)); // moving / reshelving a rack carries its plants
+      }).map(rm => (rm.id === targetRoomId ? syncRoomRacks(carryShelfContents(currentRooms.find(r => r.id === rm.id)!, rm)) : rm)); // moving / reshelving a rack or shelf carries what's on it
 
       const updatedActiveRoom = updatedRooms.find(r => r.id === activeRId) || updatedRooms[0];
 
@@ -1038,7 +1040,7 @@ export default function App() {
             items: rm.items.filter(keep)
           };
         }
-      }).map(rm => (rm.id === targetRoomId ? migrateEquipmentLinks(rm) : rm)); // re-home heat mats that were attached to it
+      }).map(rm => (rm.id === targetRoomId ? syncRoomRacks(migrateEquipmentLinks(carryShelfContents(currentRooms.find(r => r.id === rm.id)!, rm))) : rm)); // set things on a removed shelf down; re-home heat mats that were attached to it
 
       const updatedActiveRoom = updatedRooms.find(r => r.id === activeRId) || updatedRooms[0];
 

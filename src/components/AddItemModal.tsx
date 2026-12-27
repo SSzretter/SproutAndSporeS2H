@@ -1,3 +1,5 @@
+import { ShelfConfigFields } from './inspector/ShelfConfigFields';
+import { getStorageShelfDimensions, SHELF_PRESETS, ShelfConfig } from '../utils/shelves';
 import React, { useState } from 'react';
 import { 
   X, 
@@ -189,6 +191,8 @@ export const AddItemModal: React.FC<AddItemModalProps> = ({
 
   // Equipment Form State
   const [eqType, setEqType] = useState<EquipmentType>('grow_light');
+  const [shelfPreset, setShelfPreset] = useState(0);
+  const [shelfConfig, setShelfConfig] = useState<ShelfConfig>({ shelfCount: SHELF_PRESETS[0].shelves });
   const [eqName, setEqName] = useState('Pro-Quantum 240W LED');
   const [eqWatts, setEqWatts] = useState(240);
   const [eqHoseTentId, setEqHoseTentId] = useState(''); // Room-level humidifier / CO2 controller ducted into a tent by hose
@@ -577,6 +581,11 @@ export const AddItemModal: React.FC<AddItemModalProps> = ({
       newEq.lastSolutionChangeTime = simTime;
       newEq.airStone = true;
       newEq.dimensions = getReservoirDimensions(resLiters);
+    }
+    if (eqType === 'storage_shelf') {
+      const preset = SHELF_PRESETS[shelfPreset];
+      Object.assign(newEq, shelfConfig, { powerWatts: 0, setting: 0 });
+      newEq.dimensions = getStorageShelfDimensions({ ...newEq, dimensions: { length: preset.lengthFt, width: preset.widthFt, height: 6, unit: 'ft' } });
     }
     if (eqType === 'grow_rack') {
       newEq.rackType = rackType;
@@ -2097,6 +2106,7 @@ export const AddItemModal: React.FC<AddItemModalProps> = ({
                   { type: 'portable_ac', label: 'Portable A/C' },
                   { type: 'hvac_register', label: 'HVAC Register' },
                   { type: 'grow_rack', label: 'Grow Rack (1020s)' },
+                  { type: 'storage_shelf', label: 'Wire Shelf' },
                   { type: 'nutrient_reservoir', label: 'Nutrient Reservoir' }
                 ].map(opt => (
                   <button
@@ -2134,6 +2144,9 @@ export const AddItemModal: React.FC<AddItemModalProps> = ({
                       } else if (opt.type === 'hvac_register') {
                         setEqName('Ceiling Supply Register (Central HVAC)');
                         setEqWatts(0);
+                      } else if (opt.type === 'storage_shelf') {
+                        setEqName(SHELF_PRESETS[shelfPreset].name);
+                        setEqWatts(0);
                       } else if (opt.type === 'grow_rack') {
                         setEqName(GROW_RACK_PRESETS[0].name);
                         setEqWatts(0);
@@ -2170,7 +2183,7 @@ export const AddItemModal: React.FC<AddItemModalProps> = ({
                   className="w-full bg-zinc-950 border border-zinc-800 focus:border-blue-500 rounded-lg px-3 py-1.5 text-xs text-zinc-200"
                 />
               </div>
-              {eqType !== 'grow_rack' && <div>
+              {eqType !== 'grow_rack' && eqType !== 'storage_shelf' && <div>
                 <label className="text-xs font-semibold text-zinc-300 block mb-1">{eqType === 'nutrient_reservoir' ? 'Pump Power (Watts)' : 'Rated Power (Watts)'}</label>
                 <input
                   type="number"
@@ -2241,6 +2254,28 @@ export const AddItemModal: React.FC<AddItemModalProps> = ({
                 <span className="text-[10px] text-zinc-500 block">
                   Starts full of fresh solution at {DEFAULT_NUTRIENT_EC_PPM} ppm, pH {DEFAULT_NUTRIENT_PH}. Each flood soaks the fed root zones and sets their EC, pH and water temperature; the tank drains as plants drink.
                 </span>
+              </div>
+            )}
+
+            {eqType === 'storage_shelf' && (
+              <div className="space-y-3 bg-zinc-950/60 border border-zinc-800 rounded-xl p-3">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
+                  {SHELF_PRESETS.map((p, i) => (
+                    <button
+                      key={p.name}
+                      type="button"
+                      onClick={() => {
+                        setShelfPreset(i);
+                        setEqName(p.name);
+                        setShelfConfig({ shelfCount: p.shelves });
+                      }}
+                      className={`p-2 rounded-lg border text-left ${shelfPreset === i ? 'bg-blue-950/80 border-blue-500 text-blue-200' : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:border-zinc-700'}`}
+                    >
+                      <div className="font-semibold text-[11px]">{p.name}</div>
+                    </button>
+                  ))}
+                </div>
+                <ShelfConfigFields config={shelfConfig} onChange={setShelfConfig} />
               </div>
             )}
 

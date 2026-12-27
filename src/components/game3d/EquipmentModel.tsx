@@ -5,6 +5,7 @@ import { getReservoirLevelL, getReservoirLiters, isReservoirEmpty, getBucketLeve
 import { getRackTiers, getTierShelfHeightFt, TRAY_1020 } from '../../utils/growRacks';
 import { getNutrientCapacityL, getNutrientLevelL, isNutrientReservoirEmpty } from '../../utils/nutrientReservoirs';
 import { isLightScheduledOn } from '../../utils/roomThermal';
+import { StorageShelfModel } from './StorageShelfModel';
 import { AssetSlot, FluorescentFixture, InlineFan, PendantLamp, ReservoirTote } from './AssetModels';
 import { DehumidifierModel, HeaterModel, HumidifierModel, LedFixtureModel, OscillatingFanModel, PortableAcModel, quarterTurn } from './ApplianceModels';
 
@@ -156,6 +157,8 @@ export function EquipmentModel({ eq, hangFt = 0, matMount, simHour = 12, faceYaw
   switch (eq.type) {
     case 'grow_rack':
       return <GrowRackModel eq={eq} />;
+    case 'storage_shelf':
+      return <StorageShelfModel eq={eq} />;
     case 'nutrient_reservoir': {
       // Black tote with a lid; a translucent strip on the side shows the solution level
       const fill = getNutrientLevelL(eq) / getNutrientCapacityL(eq);

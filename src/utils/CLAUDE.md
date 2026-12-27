@@ -112,6 +112,11 @@ Room temperature, RH and CO2 are stored unrounded, because per-minute changes ar
 
 **Light on plants** (`plantLight.ts`): plants in a tent get only that tent's grow lights (from watts over floor area). Plants on a room or garden floor each get their own reading from `createRoomPlantLight(room, simTime)`: sun outdoors, plus every grow light and lamp prop with a clear straight line to the canopy. Tents, interior walls (doors count as shut) and a house's outside walls block it; window daylight isn't counted. It also gives each plant's photoperiod (hours above `PLANT_DAY_PPFD`), so lamps at ceiling height don't break the night but lowered ones do. Use it, not `room.climate.lightPPFD` (a floor average for display), for anything about a room plant's light.
 
+**Wire shelves** (`shelves.ts`, `shelfPlacement.ts`): `storage_shelf` equipment, 6" bottom shelf (wheels) and a top fixed by its posts: 72" with two sections per post, 38.5" with one. `shelfCount` sets the post sections (two shelves = half height) unless `shelfPostSections` overrides it; shelves between are even or `shelfMiddleIn`. Its height is derived (`syncItemGeometry`).
+- Nothing links to a shelf: an item or tent is on one when its base is at a shelf surface inside the footprint (`getShelfUnder`, `getShelfContents`). Grow lights hang under the shelf above.
+- Every handler that edits or removes an item runs `carryShelfContents(prevRoom, nextRoom)`, before `syncRoomRacks`, so contents follow the unit or go to the floor.
+- Overlap checks see a unit as thin plates (`getSolidSpans`), so things fit between shelves; auto-placing still avoids its whole box.
+
 **Lamps use power:** `getLampWatts` (catalog `lightWatts` × brightness) feeds the room's energy meter as lighting, yard lamps included, and heats the room when the lamp is inside it.
 
 **Randomness:** anything in the tick that can change the simulation uses `tickRandom(simTime, id, purpose)` or `createRng(hashString(id))` from `rng.ts`, never `Math.random`, so `npm run sim` stays reproducible.

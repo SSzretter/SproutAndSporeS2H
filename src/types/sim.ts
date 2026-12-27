@@ -279,6 +279,7 @@ export type EquipmentType =
   | 'portable_ac'    // Room A/C: removes heat (BTU rating) and moisture, vents its own heat outside
   | 'hvac_register'  // Supply register from the house's central system: heated / cooled air at a CFM
   | 'grow_rack'      // Multi-tier shelf of 1020 trays; plants sit in its cells (PlantItem.rackSlot)
+  | 'storage_shelf'  // Wire shelf unit on wheels; items and tents stand on its shelves
   | 'nutrient_reservoir'; // Tank of nutrient solution with a pump feeding hydro plants / rack shelves (feedTargets)
 
 export type EquipmentControlMode = 'auto' | 'manual' | 'schedule' | 'cycle';
@@ -340,6 +341,9 @@ export interface EquipmentItem {
   rackTiers?: RackTier[]; // Grow rack: shelves, bottom to top
   rackTierSpacingFt?: number; // Grow rack: shelf-to-shelf spacing (ft)
   rackBottomShelfFt?: number; // Grow rack: bottom level's height off the floor (ft); 0 = trays sit on the floor (a tent's built-in shelf). Default 4"
+  shelfCount?: number; // Storage shelf: number of shelves
+  shelfPostSections?: 1 | 2; // Storage shelf: sections per post (1 = half height); default follows shelfCount
+  shelfMiddleIn?: number[]; // Storage shelf: heights (in) of the shelves between bottom and top; default evenly spaced
   rackType?: 'standard' | 'ebb_and_flow'; // Standard wire shelving vs automated Ebb & Flow flood rack
   trayLayout?: 'side_by_side' | 'end_to_end'; // Side-by-side (3 trays in 36" width) vs end-to-end
   ebbFlowIntegratedPump?: boolean; // Ebb & Flow rack: integrated submersible flood pump

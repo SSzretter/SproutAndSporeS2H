@@ -1,3 +1,4 @@
+import { StandsOnSelect } from './StandsOnSelect';
 import React from 'react';
 import { Home, Check, Trash2, ArrowLeft, Edit3, Sliders, ChevronRight, Dog, Cat, Move, Layers, AlertTriangle, CheckCircle2 } from 'lucide-react';
 import { CropGrowth3DViewer } from '../game3d/CropGrowth3DViewer';
@@ -115,7 +116,7 @@ export const ItemPanel: React.FC<ItemSectionProps> = (props) => {
           </div>
 
           {/* Dimensions Editor: Specialized for Grow Racks vs Standard Items */}
-          {currentItem.category === 'equipment' && currentItem.type === 'grow_rack' ? (() => {
+          {currentItem.category === 'equipment' && currentItem.type === 'storage_shelf' ? null : currentItem.category === 'equipment' && currentItem.type === 'grow_rack' ? (() => {
             const eq = currentItem as EquipmentItem;
             const tiers = getRackTiers(eq);
             const dims = getRackDimensions(eq);
@@ -362,6 +363,13 @@ export const ItemPanel: React.FC<ItemSectionProps> = (props) => {
                     Enclosure: {containerDims.length}′ × {containerDims.width}′ × {containerDims.height}′
                   </span>
                 </div>
+
+                <StandsOnSelect
+                  thing={{ kind: 'item', item: currentItem }}
+                  room={room}
+                  tent={currentTent}
+                  onMove={position => onUpdateItem({ ...currentItem, position }, selectedParentTentId)}
+                />
 
                 <div className="grid grid-cols-3 gap-3">
                   <div>

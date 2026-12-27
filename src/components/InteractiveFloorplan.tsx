@@ -1,3 +1,4 @@
+import { getShelfCount } from '../utils/shelves';
 import React, { useState } from 'react';
 import { 
   Box, 
@@ -204,6 +205,7 @@ export const InteractiveFloorplan: React.FC<InteractiveFloorplanProps> = ({
       case 'heater': return <Flame className="w-3.5 h-3.5 text-amber-400" />;
       case 'exhaust_fan':
       case 'oscillating_fan': return <Wind className="w-3.5 h-3.5 text-teal-400" />;
+      case 'storage_shelf':
       case 'grow_rack': return <Layers className="w-3.5 h-3.5 text-emerald-400" />;
       default: return <Zap className="w-3.5 h-3.5 text-emerald-400" />;
     }
@@ -629,6 +631,7 @@ export const InteractiveFloorplan: React.FC<InteractiveFloorplanProps> = ({
                 icon = getEquipmentIcon(eq.type);
                 subtitle = eq.type === 'grow_rack'
                   ? `${getRackOccupancy(eq, room.items).size}/${getRackCapacity(eq)} sown`
+                  : eq.type === 'storage_shelf' ? `${getShelfCount(eq)} shelves`
                   : eq.powerOn ? `${eq.powerWatts}W` : 'Standby';
               }
 

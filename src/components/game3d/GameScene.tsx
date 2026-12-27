@@ -3,7 +3,9 @@ import { Canvas, useFrame, useThree, ThreeEvent } from '@react-three/fiber';
 import * as THREE from 'three';
 import { HouseShellSpec, InteriorWall, OutsideConditions, Room, Staircase, Tent, Item, PlantItem, MushroomItem, EquipmentItem, PersonItem, PropItem, PropType, Position3D, WallSide } from '../../types/sim';
 import { ROLE_METADATA, isCropHarvestReady } from '../../utils/npcWorker';
-import { getItemPlacementIssue, getTentPlacementIssue, PendingPlacement, snapItemPlacement, snapTentPlacement } from '../../utils/spatial';
+import { PendingPlacement } from '../../utils/spatial';
+import { canGoOnShelf, getShelfUnder, hasShelves, placementThing, resolveAim, stepShelfLevel } from '../../utils/shelfPlacement';
+import { isStorageShelf } from '../../utils/shelves';
 import { tentWorldOrigin, itemWorldPosition, isCeilingMounted, Vec3 } from './coords';
 import { PlantModel } from './PlantModel';
 import { MushroomModel } from './MushroomModel';
@@ -96,6 +98,14 @@ interface GameSceneProps {
 
 const noop = () => {};
 
+/** A world ray in a container's own feet: x, y on its floor, z up. */
+function localRay(ray: THREE.Ray, [ox, oy, oz]: Vec3): { origin: Vec3; dir: Vec3 } {
+  return {
+    origin: [ray.origin.x - ox, ray.origin.z - oz, ray.origin.y - oy],
+    dir: [ray.direction.x, ray.direction.z, ray.direction.y]
+  };
+}
+
 /**
  * Ghost of a tent or item being placed. An invisible catcher is always the nearest thing under the pointer,
  * so the ghost follows the mouse over tents, gear and walls, and a click never selects what's behind it.
@@ -109,20 +119,15 @@ function MousePlacer({ placing, room, onPlace }: { placing: PendingPlacement; ro
   // World position of the container's corner; items in a tent are saved relative to it
   const [ox, floorY, oz] = hostTent ? tentWorldOrigin(hostTent, room) : [0, 0, 0];
 
-  // World point under the pointer: the footprint's centre, so turning a tent spins it in place
-  const [center, setCenter] = useState(() => {
+  // Floor point under the pointer (the footprint's centre, so turning a tent spins it in place) and the pointer's
+  // ray, which may meet a shelf first
+  const [aim, setAim] = useState<{ x: number; z: number; ray: THREE.Ray | null }>(() => {
     const p = subject.position ?? { x: 1, y: 1, z: 0 };
-    return placing.kind === 'tent' ? { x: p.x + dims.length / 2, z: p.y + dims.width / 2 } : { x: ox + p.x, z: oz + p.y };
+    return placing.kind === 'tent' ? { x: p.x + dims.length / 2, z: p.y + dims.width / 2, ray: null } : { x: ox + p.x, z: oz + p.y, ray: null };
   });
-  const resolve = (x: number, z: number): { pos: Position3D; issue: string | null } => {
-    if (placing.kind === 'tent') {
-      const pos = snapTentPlacement(room, dims, x, z);
-      return { pos, issue: getTentPlacementIssue(room, dims, pos) };
-    }
-    const pos = snapItemPlacement(placing.item, hostTent ? hostTent.dimensions : room.dimensions, x - ox, z - oz);
-    return { pos, issue: getItemPlacementIssue(placing.item, pos, room, hostTent) };
-  };
-  const { pos, issue } = resolve(center.x, center.z);
+  const resolve = ({ x, z, ray }: typeof aim) =>
+    resolveAim(placementThing(placing), ray && localRay(ray, [ox, floorY, oz]), { x: x - ox, y: z - oz }, room, hostTent);
+  const { pos, issue, level } = resolve(aim);
 
   const raycast = useCallback((raycaster: THREE.Raycaster, hits: THREE.Intersection[]) => {
     // Pointer events only: the camera's occlusion scan must not see this
@@ -146,18 +151,19 @@ function MousePlacer({ placing, room, onPlace }: { placing: PendingPlacement; ro
       <mesh
         ref={meshRef}
         raycast={raycast}
-        onPointerMove={e => { e.stopPropagation(); setCenter({ x: e.point.x, z: e.point.z }); }}
+        onPointerMove={e => { e.stopPropagation(); setAim({ x: e.point.x, z: e.point.z, ray: e.ray.clone() }); }}
         onContextMenu={e => e.stopPropagation()}
         onClick={e => {
           e.stopPropagation();
           if (e.delta > DRAG_CLICK_THRESHOLD_PX) return;
-          setCenter({ x: e.point.x, z: e.point.z });
-          const at = resolve(e.point.x, e.point.z);
+          const next = { x: e.point.x, z: e.point.z, ray: e.ray.clone() };
+          setAim(next);
+          const at = resolve(next);
           onPlace(at.pos, at.issue);
         }}
       />
       {placing.kind === 'tent'
-        ? <TentModel tent={placing.tent} origin={[pos.x, 0, pos.y]} highlighted={!issue} onClick={noop} onRightClick={noop} onHover={noop} />
+        ? <TentModel tent={placing.tent} origin={[pos.x, pos.z, pos.y]} highlighted={!issue} onClick={noop} onRightClick={noop} onHover={noop} />
         : (
           <group position={[cx, baseY, cz]}>
             {placing.item.category === 'plant' ? <PlantModel plant={placing.item} />
@@ -175,7 +181,7 @@ function MousePlacer({ placing, room, onPlace }: { placing: PendingPlacement; ro
         <planeGeometry args={[dims.length, dims.width]} />
         <meshBasicMaterial color={color} transparent opacity={0.45} depthWrite={false} />
       </mesh>
-      {pos.z > 0.5 && (
+      {pos.z > 0.5 && level < 0 && (
         <mesh position={[cx, floorY + pos.z / 2, cz]} raycast={noop}>
           <cylinderGeometry args={[0.02, 0.02, pos.z, 6]} />
           <meshBasicMaterial color={color} transparent opacity={0.7} />
@@ -326,7 +332,8 @@ function ItemNode({
   const ceilingProp = item.category === 'prop' && isCeilingMountedProp(item.propType);
   if (ceilingProp) position[1] = Math.max(0, Math.min(position[1], room.dimensions.height - item.dimensions.height));
   const containerTopY = tent ? tentWorldOrigin(tent, room)[1] + tent.dimensions.height : room.dimensions.height;
-  const ceilingMounted = item.category !== 'prop' && isCeilingMounted(item, tent ? tent.dimensions.height : room.dimensions.height);
+  const ceilingMounted = item.category !== 'prop' && isCeilingMounted(item, tent ? tent.dimensions.height : room.dimensions.height)
+    && !getShelfUnder({ kind: 'item', item }, room, tent); // on a high shelf
   const hangFt = Math.max(0, containerTopY - (position[1] + item.dimensions.height));
   // Gear with a front (fans) turns toward the middle of its tent or room; items have no stored rotation
   const containerCenter: [number, number] = tent
@@ -473,6 +480,7 @@ function CameraRig({
     offset: THREE.Vector3;
     currentZ: number;
     itemName: string;
+    grab?: THREE.Vector2; // see grabForShelves
   } | null>(null);
 
   const isDraggingTentRef = useRef<{
@@ -483,11 +491,39 @@ function CameraRig({
     offset: THREE.Vector3;
     currentZ: number;
     tentName: string;
+    grab?: THREE.Vector2;
   } | null>(null);
 
   // Pointer & Wheel listeners for item Z-height scrolling and middle-drag X,Y sliding
   useEffect(() => {
     const el = gl.domElement;
+
+    const ndcOf = (e: PointerEvent) => {
+      const rect = el.getBoundingClientRect();
+      return new THREE.Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
+    };
+    /**
+     * Screen offset from the pointer to the base of something that can be dragged between the floor and shelves,
+     * so the drag aims with its base. Undefined when it should just slide at its own height.
+     */
+    const grabForShelves = (thing: Parameters<typeof canGoOnShelf>[0], z: number, base: Vec3, e: PointerEvent, tent?: Tent) => {
+      // Shelf units too: they're tall, and a pointer high up on one is above the floor's horizon
+      if (!(thing.kind === 'item' && isStorageShelf(thing.item))) {
+        if (!canGoOnShelf(thing) || !hasShelves(room, tent)) return undefined;
+        if (z > 0.05 && !getShelfUnder(thing, room, tent)) return undefined; // hanging
+      }
+      const p = new THREE.Vector3(...base).project(camera);
+      return new THREE.Vector2(p.x, p.y).sub(ndcOf(e));
+    };
+    /** Drag target on the floor or a shelf; null when it can't go there. */
+    const aimDrag = (thing: Parameters<typeof canGoOnShelf>[0], grab: THREE.Vector2, e: PointerEvent, tent?: Tent) => {
+      const raycaster = new THREE.Raycaster();
+      raycaster.setFromCamera(ndcOf(e).add(grab), camera);
+      const [ox, oy, oz] = tent ? tentWorldOrigin(tent, room) : [0, 0, 0];
+      const hit = raycaster.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), -oy), new THREE.Vector3());
+      const at = resolveAim(thing, localRay(raycaster.ray, [ox, oy, oz]), { x: (hit?.x ?? 0) - ox, y: (hit?.z ?? 0) - oz }, room, tent, 0);
+      return (at.level >= 0 && at.issue) || (at.level < 0 && !hit) ? null : at;
+    };
 
     const onDown = (e: PointerEvent) => {
       if (e.button === 1) {
@@ -529,7 +565,8 @@ function CameraRig({
             plane,
             offset,
             currentZ,
-            itemName: item.name
+            itemName: item.name,
+            grab: grabForShelves({ kind: 'item', item }, currentZ, worldPos, e, tent)
           };
           document.body.style.cursor = 'move';
           return;
@@ -561,7 +598,8 @@ function CameraRig({
             plane,
             offset,
             currentZ,
-            tentName: tent.name
+            tentName: tent.name,
+            grab: grabForShelves({ kind: 'tent', tent }, currentZ, [tentOrigin[0] + tent.dimensions.length / 2, tentOrigin[1], tentOrigin[2] + tent.dimensions.width / 2], e)
           };
           document.body.style.cursor = 'move';
           return;
@@ -574,6 +612,12 @@ function CameraRig({
       if (isDraggingTentRef.current && onUpdateTentPosition) {
         e.preventDefault();
         const drag = isDraggingTentRef.current;
+        if (drag.grab) {
+          const tent = room.tents.find(t => t.id === drag.tentId);
+          const at = tent && aimDrag({ kind: 'tent', tent }, drag.grab, e);
+          if (at) onUpdateTentPosition(drag.tentId, at.pos, `🎪 ${drag.tentName}: ${at.level >= 0 ? `on a shelf, ${at.pos.z.toFixed(1)} ft up` : `(${at.pos.x.toFixed(1)}, ${at.pos.y.toFixed(1)}) ft`}`);
+          return;
+        }
         const rect = el.getBoundingClientRect();
         const ndcX = ((e.clientX - rect.left) / rect.width) * 2 - 1;
         const ndcY = -((e.clientY - rect.top) / rect.height) * 2 + 1;
@@ -603,6 +647,15 @@ function CameraRig({
       if (isDraggingItemRef.current && onUpdateItemPosition) {
         e.preventDefault();
         const drag = isDraggingItemRef.current;
+        if (drag.grab) {
+          const tent = drag.tentId ? room.tents.find(t => t.id === drag.tentId) : undefined;
+          const live = (tent ? tent.items : room.items).find(i => i.id === drag.itemId);
+          // Off the shelves it goes to the floor, or up to the ceiling for a light
+          const floorZ = live?.category === 'equipment' && live.type === 'grow_light' ? drag.containerDims.height - live.dimensions.height - 0.2 : 0;
+          const at = live && aimDrag({ kind: 'item', item: { ...live, position: { x: 0, y: 0, ...live.position, z: floorZ } } }, drag.grab, e, tent);
+          if (at) onUpdateItemPosition(drag.itemId, drag.tentId, at.pos, `✥ ${drag.itemName}: X ${at.pos.x.toFixed(1)} ft, Y ${at.pos.y.toFixed(1)} ft${at.level >= 0 ? `, ${at.pos.z.toFixed(1)} ft up` : ''}`);
+          return;
+        }
         const rect = el.getBoundingClientRect();
         const ndcX = ((e.clientX - rect.left) / rect.width) * 2 - 1;
         const ndcY = -((e.clientY - rect.top) / rect.height) * 2 + 1;
@@ -675,6 +728,11 @@ function CameraRig({
         // Fetch live tent from room so every successive scroll reads the new Z
         const liveTent = room.tents.find(t => t.id === target.tent.id) || target.tent;
         const currentZ = liveTent.position?.z ?? 0;
+        const level = e.shiftKey ? null : stepShelfLevel({ kind: 'tent', tent: liveTent }, e.deltaY < 0 ? 1 : -1, room);
+        if (level) {
+          if (level.pos) onUpdateTentPosition(liveTent.id, level.pos, `🎪 ${liveTent.name}: shelf at ${level.pos.z.toFixed(1)} ft`);
+          return;
+        }
         const currentX = liveTent.position?.x ?? 1;
         const currentY = liveTent.position?.y ?? 1;
 
@@ -699,6 +757,12 @@ function CameraRig({
         const tent = target.tentId ? room.tents.find(t => t.id === target.tentId) : undefined;
         const liveItem = (tent ? tent.items : room.items).find(i => i.id === target.item.id) || target.item;
         const container = tent ? tent.dimensions : room.dimensions;
+        if (isStorageShelf(liveItem)) return; // stands on its wheels
+        const level = e.shiftKey ? null : stepShelfLevel({ kind: 'item', item: liveItem }, e.deltaY < 0 ? 1 : -1, room, tent);
+        if (level) {
+          if (level.pos) onUpdateItemPosition(liveItem.id, target.tentId, level.pos, `↕️ ${liveItem.name}: shelf at ${level.pos.z.toFixed(1)} ft`);
+          return;
+        }
 
         const currentZ = liveItem.position?.z ?? (isCeilingMounted(liveItem, container.height) ? Math.max(0, container.height - liveItem.dimensions.height - 0.2) : 0);
         const currentX = liveItem.position?.x ?? container.length / 2;

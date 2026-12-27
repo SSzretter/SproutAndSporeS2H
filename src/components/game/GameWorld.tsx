@@ -70,6 +70,8 @@ import { broadcastSimulationState } from '../../utils/syncChannel';
 import { getCropIssues } from '../../utils/cropIssues';
 import { createRoomPlantLight } from '../../utils/plantLight';
 import { isPlantHarvestable } from '../../utils/plantLifecycle';
+import { carryShelfContents, hasShelves } from '../../utils/shelfPlacement';
+import { isStorageShelf } from '../../utils/shelves';
 import { PendingPlacement, syncRoomRacks } from '../../utils/spatial';
 import { getRackSlotCode, getRackTrayAt, isGrowRack, mistRackTray } from '../../utils/growRacks';
 import { getEquipmentActivity } from '../../utils/equipmentStatus';
@@ -606,7 +608,7 @@ export const GameWorld: React.FC<GameWorldProps> = ({
     }
   };
 
-  // Placing a new tent or item with the mouse: Q turns a tent, Esc or right-click cancels
+  // Placing a new tent or item with the mouse: Q turns a tent or shelf unit, Esc or right-click cancels
   const [tentTurned, setTentTurned] = useState(false);
   const placing: PendingPlacement | null = !pendingPlacement ? null
     : pendingPlacement.kind === 'tent' && tentTurned ? {
@@ -614,6 +616,13 @@ export const GameWorld: React.FC<GameWorldProps> = ({
         tent: {
           ...pendingPlacement.tent,
           dimensions: { ...pendingPlacement.tent.dimensions, length: pendingPlacement.tent.dimensions.width, width: pendingPlacement.tent.dimensions.length }
+        }
+      }
+    : pendingPlacement.kind === 'item' && tentTurned && isStorageShelf(pendingPlacement.item) ? {
+        ...pendingPlacement,
+        item: {
+          ...pendingPlacement.item,
+          dimensions: { ...pendingPlacement.item.dimensions, length: pendingPlacement.item.dimensions.width, width: pendingPlacement.item.dimensions.length }
         }
       }
     : pendingPlacement;
@@ -1173,7 +1182,7 @@ export const GameWorld: React.FC<GameWorldProps> = ({
           items: rm.items.map(it => it.id === cropId ? updater(it) : it)
         };
       }
-    }).map(rm => (rm.id === activeRId ? syncRoomRacks(rm) : rm)); // dragging a rack carries its trays' plants
+    }).map(rm => (rm.id === activeRId ? syncRoomRacks(carryShelfContents(currentRooms.find(r => r.id === rm.id)!, rm)) : rm)); // dragging a rack or shelf carries what's on it
 
     const updatedActiveRoom = updatedRooms.find(r => r.id === activeRId) || updatedRooms[0];
 
@@ -2509,7 +2518,8 @@ export const GameWorld: React.FC<GameWorldProps> = ({
               <b className="text-emerald-300">Placing {placingSubject.name}</b>
               {placing.kind === 'tent'
                 ? ` (${placingSubject.dimensions.length}′ × ${placingSubject.dimensions.width}′) · Click to place · Q: turn`
-                : ` in ${placingHost ? placingHost.name : currentRoom.name} · Click to place`}
+                : ` in ${placingHost ? placingHost.name : currentRoom.name} · Click to place${placing.kind === 'item' && isStorageShelf(placing.item) ? ' · Q: turn' : ''}`}
+              {!(placing.kind === 'item' && isStorageShelf(placing.item)) && hasShelves(currentRoom, placingHost) && ' · Point at a shelf to put it there'}
               {' · Esc / right-click: cancel'}
             </span>
             {placing.kind === 'item' && (

@@ -1,3 +1,4 @@
+import { StandsOnSelect } from './StandsOnSelect';
 import React from 'react';
 import { Home, Check, Trash2, ArrowLeft, Edit3, Sliders, ChevronRight, Move } from 'lucide-react';
 import { Room, Tent, Item, Dimensions } from '../../types/sim';
@@ -255,6 +256,8 @@ export const TentPanel: React.FC<TentSectionProps> = (props) => {
                 Room: {room.dimensions.length}′ × {room.dimensions.width}′
               </span>
             </div>
+
+            <StandsOnSelect thing={{ kind: 'tent', tent: currentTent }} room={room} onMove={position => onUpdateTent({ ...currentTent, position })} />
 
             <div className="grid grid-cols-3 gap-3">
               <div>

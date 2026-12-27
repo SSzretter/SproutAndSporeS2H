@@ -4,6 +4,7 @@ import {
   createRackTiers, getInsertCellDimensions, getInsertCellVolumeGallons, getRackDimensions, getRackSlotPosition,
   getRackTiers, GROW_RACK_PRESETS, isGrowRack, isRackedPlant, isValidRackSlot, rackSlotKey, TRAY_INSERTS
 } from './growRacks';
+import { getSolidSpans, getStorageShelfDimensions, isStorageShelf } from './shelves';
 import { isCeilingMountedProp, isWallMountedProp } from './outdoorProps';
 import { getNutrientCapacityL, getReservoirDimensions, isNutrientReservoir } from './nutrientReservoirs';
 
@@ -87,6 +88,8 @@ export function getDefaultItemDimensions(params: {
         return { length: 1.0, width: 0.4, height: 0.08, unit: 'ft' }; // 12" x 4" ceiling supply grille
       case 'nutrient_reservoir':
         return getReservoirDimensions(102); // 27 gal tote
+      case 'storage_shelf':
+        return { length: 3, width: 2, height: 6, unit: 'ft' }; // SafeRacks 36" x 24" x 72"
       case 'grow_rack': {
         const preset = GROW_RACK_PRESETS[0];
         return getRackDimensions({ rackTiers: createRackTiers(preset), rackTierSpacingFt: preset.tierSpacingFt, rackBottomShelfFt: preset.bottomShelfFt, trayLayout: preset.trayLayout } as EquipmentItem);
@@ -231,6 +234,9 @@ export function syncItemGeometry<T extends Item>(item: T): T {
   }
   if (isGrowRack(item)) {
     return { ...item, dimensions: getRackDimensions(item) } as T;
+  }
+  if (isStorageShelf(item)) {
+    return { ...item, dimensions: getStorageShelfDimensions(item) } as T;
   }
   if (isNutrientReservoir(item)) {
     return { ...item, dimensions: getReservoirDimensions(getNutrientCapacityL(item)) } as T;
@@ -580,14 +586,28 @@ export function getTentCorner(room: Room, t: Tent): Position3D {
   };
 }
 
-/** Why a new tent can't stand at `pos` (another tent, a wall or stairs in the way), or null when it can. */
-export function getTentPlacementIssue(room: Room, dims: Dimensions, pos: Position3D): string | null {
+/**
+ * Why a tent (`tentId` when it's already in the room) can't stand at `pos`, or null when it can: another tent, a
+ * shelf unit, a wall or stairs in the way, or, up on a shelf, anything else there.
+ */
+export function getTentPlacementIssue(room: Room, dims: Dimensions, pos: Position3D, tentId?: string): string | null {
   const { length: L, width: W } = room.dimensions;
   if (dims.length > L + PLACE_EPS || dims.width > W + PLACE_EPS) return 'Tent is too big for this room';
   const x1 = pos.x + dims.length;
   const y1 = pos.y + dims.width;
+  const spanHits = (lo: number, hi: number) => lo < pos.z + dims.height - 0.02 && pos.z < hi - 0.02;
+  for (const other of room.items) {
+    if (!other.position || !(isStorageShelf(other) || (pos.z > 0.05 && other.category !== 'person' && other.category !== 'pet' && other.category !== 'prop'))) continue;
+    if (isRackedPlant(other) || getAttachedPosition(other, room.items)) continue;
+    const { x, y, z } = other.position;
+    if ((dims.length + other.dimensions.length) / 2 - Math.abs(pos.x + dims.length / 2 - x) > PLACE_EPS &&
+        (dims.width + other.dimensions.width) / 2 - Math.abs(pos.y + dims.width / 2 - y) > PLACE_EPS &&
+        getSolidSpans(other, z || 0).some(([lo, hi]) => spanHits(lo, hi))) return `Overlaps ${other.name}`;
+  }
   for (const t of room.tents) {
+    if (t.id === tentId) continue;
     const c = getTentCorner(room, t);
+    if (!spanHits(c.z, c.z + t.dimensions.height)) continue;
     if (c.x < x1 - PLACE_EPS && c.x + t.dimensions.length > pos.x + PLACE_EPS &&
         c.y < y1 - PLACE_EPS && c.y + t.dimensions.width > pos.y + PLACE_EPS) return `Overlaps ${t.name}`;
   }
@@ -616,21 +636,22 @@ export function snapItemPlacement(item: Item, container: Dimensions, x: number, 
 /** Why an item can't go at `pos` in the room or `tent`, or null when it can. People and pets move, so they never block. */
 export function getItemPlacementIssue(item: Item, pos: Position3D, room: Room, tent?: Tent): string | null {
   const d = item.dimensions;
-  const hits = (x: number, y: number, z: number, o: Dimensions) =>
-    z < pos.z + d.height && pos.z < z + o.height &&
+  const mine = getSolidSpans(item, pos.z);
+  const hits = (x: number, y: number, spans: Array<[number, number]>, o: Dimensions) =>
+    mine.some(([a, b]) => spans.some(([lo, hi]) => lo < b - 0.02 && a < hi - 0.02)) &&
     (d.length + o.length) / 2 - Math.abs(pos.x - x) > PLACE_EPS &&
     (d.width + o.width) / 2 - Math.abs(pos.y - y) > PLACE_EPS;
 
   const existing = tent ? tent.items : room.items;
   for (const other of existing) {
-    if (other.category === 'person' || other.category === 'pet' || !other.position || isMountedFixture(other)) continue;
+    if (other.id === item.id || other.category === 'person' || other.category === 'pet' || !other.position || isMountedFixture(other)) continue;
     if (isRackedPlant(other) || getAttachedPosition(other, existing, tent)) continue;
-    if (hits(other.position.x, other.position.y, other.position.z || 0, other.dimensions)) return `Overlaps ${other.name}`;
+    if (hits(other.position.x, other.position.y, getSolidSpans(other, other.position.z || 0), other.dimensions)) return `Overlaps ${other.name}`;
   }
   if (tent) return null;
   for (const t of room.tents) {
     const c = getTentCorner(room, t);
-    if (hits(c.x + t.dimensions.length / 2, c.y + t.dimensions.width / 2, c.z, t.dimensions)) return `Overlaps ${t.name}`;
+    if (hits(c.x + t.dimensions.length / 2, c.y + t.dimensions.width / 2, [[c.z, c.z + t.dimensions.height]], t.dimensions)) return `Overlaps ${t.name}`;
   }
   return getStructureIssue(room, pos.x - d.length / 2, pos.y - d.width / 2, pos.x + d.length / 2, pos.y + d.width / 2);
 }
