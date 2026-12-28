@@ -1,7 +1,7 @@
 import React from 'react';
 import { PlantItem, EquipmentItem } from '../../types/sim';
 import { evaluatePlantStageSuitability, DEFAULT_STAGE_REQUIREMENTS, DEFAULT_STAGE_DURATIONS } from '../../utils/plantLifecycle';
-import { getTrayMicroclimate, isSeedTray } from '../../utils/planters';
+import { getPlantAir } from '../../utils/planters';
 import { getPhotoperiodHours } from '../../utils/cropIssues';
 import { createRoomPlantLight } from '../../utils/plantLight';
 import { PlantVigorCard } from './PlantVigorCard';
@@ -30,18 +30,7 @@ export const PlantCard: React.FC<ItemSectionProps> = (props) => {
         const growLight = hostItems.find(i => i.category === 'equipment' && i.type === 'grow_light') as EquipmentItem | undefined;
         const photoperiodHours = roomLight ? roomLight.photoperiodHours : getPhotoperiodHours(hostItems);
 
-        // Check if plant is in a seed tray slot with tray microclimate / humidity dome
-        const planter = plant.rackSlot && hostItems.find(i => i.id === plant.rackSlot!.rackId);
-        const tray = planter && isSeedTray(planter) ? planter : undefined;
-        const trayMicro = tray && getTrayMicroclimate(tray, hostItems, enclosureClimate, { plantStage: plant.stage, simTime: props.simTime });
-
-        const effectiveClimate = trayMicro ? {
-          ...enclosureClimate,
-          tempF: trayMicro.tempF,
-          rh: trayMicro.rh,
-          vpdKpa: trayMicro.vpdKpa,
-          lightPPFD: trayMicro.lightPPFD
-        } : enclosureClimate;
+        const { climate: effectiveClimate, tray, trayMicro, domeInfo } = getPlantAir(plant, hostItems, enclosureClimate, props.simTime);
 
         // Evaluate live suitability
         const suitability = evaluatePlantStageSuitability(
@@ -49,11 +38,7 @@ export const PlantCard: React.FC<ItemSectionProps> = (props) => {
           effectiveClimate,
           plant.rootTempF || 68,
           photoperiodHours,
-          trayMicro ? {
-            domed: trayMicro.hasDome,
-            vented: trayMicro.ventsOpen,
-            trappedHeatF: trayMicro.tempF - enclosureClimate.tempF
-          } : undefined
+          domeInfo
         );
 
         // Expected days for current stage

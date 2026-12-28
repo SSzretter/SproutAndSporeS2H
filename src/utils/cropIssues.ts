@@ -1,6 +1,7 @@
 import { Climate, Item, MushroomItem, PlantItem } from '../types/sim';
 import { DEFAULT_STAGE_REQUIREMENTS, evaluatePlantStageSuitability } from './plantLifecycle';
 import { PLANT_DAY_PPFD, PlantLight } from './plantLight';
+import { getPlantAir } from './planters';
 import { getFeedingReservoir, isNutrientReservoirEmpty, LOW_ROOT_OXYGEN_PCT, RESERVOIR_FED_SYSTEMS } from './nutrientReservoirs';
 
 /**
@@ -47,7 +48,7 @@ export function getPhotoperiodHours(containerItems: Item[]): number {
   return light.schedule?.disabledState === 'on' ? 24 : 0;
 }
 
-function plantIssues(plant: PlantItem, climate: Climate, photoperiodHours: number, lightsOnPpfd: number): CropIssue[] {
+function plantIssues(plant: PlantItem, enclosureClimate: Climate, containerItems: Item[], simTime: number, photoperiodHours: number, lightsOnPpfd: number): CropIssue[] {
   const issues: CropIssue[] = [];
   if (plant.isHarvested) return issues;
 
@@ -59,10 +60,11 @@ function plantIssues(plant: PlantItem, climate: Climate, photoperiodHours: numbe
   else if (plant.health < 60) issues.push({ severity: 'warning', label: `Unhealthy (${Math.round(plant.health)}%)` });
 
   const req = plant.stageRequirements?.[plant.stage] || DEFAULT_STAGE_REQUIREMENTS[plant.stage];
-  const lightsOn = climate.lightPPFD > lightsOnPpfd;
+  const { climate, trayMicro, domeInfo } = getPlantAir(plant, containerItems, enclosureClimate, simTime);
+  const lightsOn = enclosureClimate.lightPPFD > lightsOnPpfd;
   // With the lights off, judge everything except light level (which would always read "insufficient")
   const judged = lightsOn ? climate : { ...climate, lightPPFD: req.ppfdOptimal };
-  const report = evaluatePlantStageSuitability(plant, judged, plant.rootTempF ?? 68, photoperiodHours);
+  const report = evaluatePlantStageSuitability(plant, judged, plant.rootTempF ?? 68, photoperiodHours, domeInfo);
 
   if (report.photoperiodStatus === 'no_light') {
     issues.push({ severity: 'critical', label: 'No grow light (0h/day)' });
@@ -87,6 +89,9 @@ function plantIssues(plant: PlantItem, climate: Climate, photoperiodHours: numbe
       severity: off > RH_CRITICAL ? 'critical' : 'warning',
       label: `${dry ? 'Air too dry' : 'Too humid'} (${Math.round(climate.rh)}%, ${dry ? `min ${req.rhMin}` : `max ${req.rhMax}`})`
     });
+  }
+  if (trayMicro?.isDampingOffRisk) {
+    issues.push({ severity: 'warning', label: `${trayMicro.ventsOpen ? 'Take the dome off' : 'Open the dome'} (sprouted seedlings can rot in air this damp)` });
   }
   if (report.vpdStatus === 'too_low' || report.vpdStatus === 'too_high') {
     const low = report.vpdStatus === 'too_low';
@@ -130,10 +135,6 @@ function mushroomIssues(shroom: MushroomItem, climate: Climate): CropIssue[] {
   return issues;
 }
 
-/**
- * Issues for a crop in its container (a tent's items, or a room / garden's floor items):
- * the container's climate and light schedule are what the crop experiences.
- */
 /** Hydro plants that are watered from a reservoir: is one connected, and does it have solution? */
 function feedIssues(plant: PlantItem, roomItems: Item[]): CropIssue[] {
   if (plant.isHarvested || !plant.systemType || !RESERVOIR_FED_SYSTEMS.includes(plant.systemType)) return [];
@@ -148,14 +149,16 @@ function feedIssues(plant: PlantItem, roomItems: Item[]): CropIssue[] {
 }
 
 /**
+ * Issues for a crop, judged by the air it's really in (`getPlantAir`: under a tray's dome, else its tent or room).
+ * climate, containerItems: of its tent, or of the room for one on the floor.
  * roomItems: everything in the room (floor and tents), where a feeding reservoir may stand.
  * light: what reaches the plant, for one standing outside any tent.
  */
-export function getCropIssues(item: Item, climate: Climate, containerItems: Item[], roomItems: Item[], light?: MeasuredLight): CropIssue[] {
+export function getCropIssues(item: Item, climate: Climate, containerItems: Item[], roomItems: Item[], simTime: number, light?: MeasuredLight): CropIssue[] {
   const issues = item.category === 'plant' ? [
       ...(light
-        ? plantIssues(item, { ...climate, lightPPFD: light.ppfd }, light.photoperiodHours, PLANT_DAY_PPFD)
-        : plantIssues(item, climate, getPhotoperiodHours(containerItems), LIGHTS_ON_PPFD)),
+        ? plantIssues(item, { ...climate, lightPPFD: light.ppfd }, containerItems, simTime, light.photoperiodHours, PLANT_DAY_PPFD)
+        : plantIssues(item, climate, containerItems, simTime, getPhotoperiodHours(containerItems), LIGHTS_ON_PPFD)),
       ...feedIssues(item, roomItems)
     ]
     : item.category === 'mushroom' ? mushroomIssues(item, climate)

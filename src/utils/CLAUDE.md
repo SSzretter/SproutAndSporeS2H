@@ -88,6 +88,7 @@ Room temperature, RH and CO2 are stored unrounded, because per-minute changes ar
 - **Slow temperatures:** `reservoirTempF`, `rootTempF` and `substrateTempF` are stored unrounded, because per-tick changes are smaller than 0.1°.
 
 **Crop issues** (`cropIssues.ts`): `getCropIssues` judges plants with the same `evaluatePlantStageSuitability` the inspector shows.
+- The air a plant is in comes from `getPlantAir` (`planters.ts`: a tray's dome, mats and shade, else the tent or room). The tick, the inspector and the badges all use it; never judge a plant by the enclosure's climate directly.
 - Light level is judged only while the lights are on.
 - The photoperiod comes from the container's grow-light schedule (`getPhotoperiodHours`).
 - `issueBadgeText` gives the short badge text.

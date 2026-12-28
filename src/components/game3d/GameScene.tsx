@@ -1025,7 +1025,7 @@ function buildWorldLabels(
         const tally = rackTallies.get(item.rackSlot.rackId) ?? { ready: 0, sprouted: false, issues: new Map<string, number>(), critical: false };
         if (isCropHarvestReady(item)) tally.ready++;
         if (item.stage !== 'germination') tally.sprouted = true;
-        const issues = getCropIssues(item, (tent ?? room).climate, items, roomItems, tent ? undefined : lightAt(item));
+        const issues = getCropIssues(item, (tent ?? room).climate, items, roomItems, simTime, tent ? undefined : lightAt(item));
         if (issues.length > 0) {
           const text = issueBadgeText(issues[0]);
           tally.issues.set(text, (tally.issues.get(text) ?? 0) + 1);
@@ -1039,7 +1039,7 @@ function buildWorldLabels(
       const ready = isCropHarvestReady(item);
       if (ready) labels.push({ id: `ready-${item.id}`, position: [x, top, z], text: '✂', variant: 'badge' });
       // Most severe problem first, with a count of any others (all are listed in the hover tooltip)
-      const issues = getCropIssues(item, (tent ?? room).climate, items, roomItems, tent ? undefined : lightAt(item));
+      const issues = getCropIssues(item, (tent ?? room).climate, items, roomItems, simTime, tent ? undefined : lightAt(item));
       if (issues.length > 0) {
         labels.push({
           id: `issue-${item.id}`,

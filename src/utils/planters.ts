@@ -359,3 +359,26 @@ export function getTrayMicroclimate(tray: EquipmentItem, items: Item[], climate:
     isDampingOffRisk
   };
 }
+
+export interface PlantAir<C> {
+  climate: C;
+  tray?: EquipmentItem;
+  trayMicro?: TrayMicroclimate;
+  domeInfo?: { domed: boolean; vented: boolean; trappedHeatF: number }; // for evaluatePlantStageSuitability
+}
+
+/**
+ * The air a plant is really in: its tray's microclimate (dome, mats, shade), else the climate around it. The
+ * simulation, the inspector and the 3D badges must all judge a plant by this, never by the room or tent directly.
+ */
+export function getPlantAir<C extends Pick<Climate, 'tempF' | 'tempC' | 'rh' | 'vpdKpa' | 'lightPPFD'>>(plant: PlantItem, items: Item[], climate: C, simTime?: number): PlantAir<C> {
+  const planter = plant.rackSlot && items.find(i => i.id === plant.rackSlot!.rackId);
+  if (!planter || !isSeedTray(planter)) return { climate };
+  const micro = getTrayMicroclimate(planter, items, climate as unknown as Climate, { plantStage: plant.stage, simTime });
+  return {
+    climate: { ...climate, tempF: micro.tempF, tempC: Math.round(((micro.tempF - 32) * 50) / 9) / 10, rh: micro.rh, vpdKpa: micro.vpdKpa, lightPPFD: micro.lightPPFD },
+    tray: planter,
+    trayMicro: micro,
+    domeInfo: { domed: micro.hasDome, vented: micro.ventsOpen, trappedHeatF: micro.tempF - climate.tempF }
+  };
+}

@@ -13,7 +13,7 @@ import { getRootZoneWaterL, stepRoomNutrientReservoirs } from './nutrientReservo
 import { getPhotoperiodHours } from './cropIssues';
 import { createRoomPlantLight, getAverageLampPpfd } from './plantLight';
 import { isPropInsideRoom } from './outdoorProps';
-import { getTrayMicroclimate, isSeedTray } from './planters';
+import { getPlantAir } from './planters';
 import { clearHarvestedPlants } from './planting';
 import { getOccupantPresenceFraction } from './npcSchedule';
 import { partitionRoomByWalls, findZoneIndexAtPoint } from './roomZones';
@@ -1464,17 +1464,7 @@ function simulateCropItem(params: {
     const isOutdoor = room.environmentType === 'outdoor_garden' || room.environmentType === 'greenhouse';
 
     // In a seed tray it has its own microclimate: heat mats, shade from trays above, a humidity dome
-    const tray = plant.rackSlot && enclosureItems.find(i => i.id === plant.rackSlot!.rackId);
-    const trayMicro = tray && isSeedTray(tray) ? getTrayMicroclimate(tray, enclosureItems, enclosureClimate, { plantStage: plant.stage, simTime: currentSimTime }) : undefined;
-
-    const cropClimate = trayMicro ? {
-      ...enclosureClimate,
-      tempF: trayMicro.tempF,
-      tempC: parseFloat(fahrenheitToCelsius(trayMicro.tempF).toFixed(1)),
-      rh: trayMicro.rh,
-      vpdKpa: trayMicro.vpdKpa,
-      lightPPFD: trayMicro.lightPPFD
-    } : enclosureClimate;
+    const { climate: cropClimate, trayMicro, domeInfo } = getPlantAir(plant, enclosureItems, enclosureClimate, currentSimTime);
 
     // Ensure keyDates exists
     if (!plant.keyDates) {
@@ -1594,11 +1584,7 @@ function simulateCropItem(params: {
       cropClimate,
       plant.rootTempF,
       photoperiodHours,
-      trayMicro ? {
-        domed: trayMicro.hasDome,
-        vented: trayMicro.ventsOpen,
-        trappedHeatF: trayMicro.tempF - enclosureClimate.tempF
-      } : undefined
+      domeInfo
     );
 
     // Occasional events for tray dome dangers
